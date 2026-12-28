@@ -1,0 +1,171 @@
+/// Bloodmist Edge URL Shortener & Redirector (Blood -> wasm32-unknown-unknown -> Petard -> Bloodkey).
+///
+/// - `POST /go` with body `slug=https://...` (or raw `https://...` for deterministic FNV slug)
+///   stores the mapping in `bloodkey` and returns `201 Created` JSON.
+/// - `GET /go/<slug>` looks up `<slug>` in `bloodkey` and returns `302 Found` with `Location: <url>`,
+///   or `404 Not Found` JSON if missing.
+namespace shortener
+
+extern service Petard {
+    fn write_out(buf: [u8]) -> u32 = "petard_write_out"
+    fn req_method(mut dst: [u8]) -> u32 = "petard_req_method"
+    fn req_path(mut dst: [u8]) -> u32 = "petard_req_path"
+    fn req_body(mut dst: [u8]) -> u32 = "petard_req_body"
+    fn set_status(code: u32) -> i32 = "petard_set_status"
+    fn set_header(name: [u8], val: [u8]) -> i32 = "petard_set_header"
+    fn kv_get(key: [u8], mut val: [u8]) -> i32 = "petard_kv_get"
+    fn kv_set(key: [u8], val: [u8]) -> i32 = "petard_kv_set"
+}
+
+priv fn buf_eq(a: [u8], alen: u64, b: str) -> bool {
+    let bb = std.bytes.of_str(b)
+    if alen != bb.len() { return false }
+    for i in 0u64..alen {
+        if a[i] != bb[i] { return false }
+    }
+    true
+}
+
+priv fn is_safe_url(buf: [u8], len: u64) -> bool {
+    if len < 8u64 { return false }
+    let http = buf[0u64] == 104u8 && buf[1u64] == 116u8 && buf[2u64] == 116u8 && buf[3u64] == 112u8
+    if !http { return false }
+    let ok_scheme = (buf[4u64] == 58u8 && buf[5u64] == 47u8 && buf[6u64] == 47u8)
+        || (buf[4u64] == 115u8 && buf[5u64] == 58u8 && buf[6u64] == 47u8 && buf[7u64] == 47u8)
+    if !ok_scheme { return false }
+    for i in 0u64..len {
+        let c = buf[i]
+        if c <= 32u8 || c >= 127u8 || c == 34u8 || c == 92u8 { return false }
+    }
+    true
+}
+
+priv fn is_slug_char(c: u8) -> bool {
+    (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 95u8
+}
+
+priv fn trim_end(buf: [u8], len: u64) -> u64 {
+    let n = len
+    while n > 0u64 && (buf[n - 1u64] == 10u8 || buf[n - 1u64] == 13u8 || buf[n - 1u64] == 32u8) {
+        n = n - 1u64
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn hash_slug(url: [u8], ulen: u64, mut out: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    for i in 0u64..ulen {
+        h = (h ^ url[i].to_u64()) * 1099511628211u64
+    }
+    let hex = std.bytes.of_str("0123456789abcdef")
+    for k in 0u64..6u64 {
+        let nib = ((h >> (k * 4u64)) & 15u64)
+        out[k] = hex[nib]
+    }
+    6u64
+}
+
+@export("run")
+pub fn handle() {
+    provide { Petard } {
+        let m_buf = [0u8; 16]
+        let m_len = Petard.req_method(mut m_buf).to_u64()
+
+        let p_buf = [0u8; 256]
+        let p_len = Petard.req_path(mut p_buf).to_u64()
+
+        let _ = Petard.set_header(std.bytes.of_str("X-Bloodmist-Service"), std.bytes.of_str("shortener"))
+
+        if buf_eq(m_buf, m_len, "POST") {
+            let b_buf = [0u8; 512]
+            let raw_len = Petard.req_body(mut b_buf).to_u64()
+            let b_len = trim_end(b_buf, raw_len)
+
+            // Check optional `slug=https://...` syntax (no '=' inside scheme before index 32)
+            let eq_pos: u64 = b_len
+            let scan_lim = if b_len < 32u64 { b_len } else { 32u64 }
+            for i in 0u64..scan_lim {
+                if b_buf[i] == 61u8 {
+                    eq_pos = i
+                    break
+                }
+            }
+
+            let slug_buf = [0u8; 32]
+            let slug_len: u64 = 0u64
+            let url_start: u64 = 0u64
+            if eq_pos > 0u64 && eq_pos < b_len {
+                let valid_slug = for i in 0u64..eq_pos {
+                    if !is_slug_char(b_buf[i]) { break false }
+                } else {
+                    true
+                }
+                if valid_slug {
+                    for i in 0u64..eq_pos { slug_buf[i] = b_buf[i] }
+                    slug_len = eq_pos
+                    url_start = eq_pos + 1u64
+                }
+            }
+
+            let url_len = b_len - url_start
+            let url_slice = b_buf[url_start..b_len]
+            if !is_safe_url(url_slice, url_len) {
+                let _ = Petard.set_status(400u32)
+                let _ = Petard.set_header(std.bytes.of_str("Content-Type"), std.bytes.of_str("application/json; charset=utf-8"))
+                let _ = Petard.write_out(std.bytes.of_str("{\"error\":\"invalid_url\",\"hint\":\"POST http(s)://... or slug=https://...\"}\n"))
+                return
+            }
+
+            if slug_len == 0u64 {
+                slug_len = hash_slug(url_slice, url_len, mut slug_buf)
+            }
+
+            let _ = Petard.kv_set(slug_buf[0u64..slug_len], url_slice)
+            let _ = Petard.set_status(201u32)
+            let _ = Petard.set_header(std.bytes.of_str("Content-Type"), std.bytes.of_str("application/json; charset=utf-8"))
+            let _ = Petard.write_out(std.bytes.of_str("{\"ok\":true,\"slug\":\""))
+            let _ = Petard.write_out(slug_buf[0u64..slug_len])
+            let _ = Petard.write_out(std.bytes.of_str("\",\"short_url\":\"/go/"))
+            let _ = Petard.write_out(slug_buf[0u64..slug_len])
+            let _ = Petard.write_out(std.bytes.of_str("\",\"target\":\""))
+            let _ = Petard.write_out(url_slice)
+            let _ = Petard.write_out(std.bytes.of_str("\"}\n"))
+            return
+        }
+
+        // Strip query string if present
+        let clean_len = p_len
+        for i in 0u64..p_len {
+            if p_buf[i] == 63u8 { clean_len = i; break }
+        }
+
+        // Expect `/go/<slug>`
+        if clean_len <= 4u64 {
+            let _ = Petard.set_status(200u32)
+            let _ = Petard.set_header(std.bytes.of_str("Content-Type"), std.bytes.of_str("application/json; charset=utf-8"))
+            let _ = Petard.write_out(std.bytes.of_str("{\"service\":\"shortener\",\"usage\":\"POST /go with slug=https://... then GET /go/<slug>\"}\n"))
+            return
+        }
+
+        let slug = p_buf[4u64..clean_len]
+        let dst = [0u8; 512]
+        let got = Petard.kv_get(slug, mut dst)
+        if got <= 0i32 {
+            let _ = Petard.set_status(404u32)
+            let _ = Petard.set_header(std.bytes.of_str("Content-Type"), std.bytes.of_str("application/json; charset=utf-8"))
+            let _ = Petard.write_out(std.bytes.of_str("{\"error\":\"slug_not_found\",\"slug\":\""))
+            let _ = Petard.write_out(slug)
+            let _ = Petard.write_out(std.bytes.of_str("\"}\n"))
+            return
+        }
+
+        let target = dst[0u64..got.to_u64()]
+        let _ = Petard.set_status(302u32)
+        let _ = Petard.set_header(std.bytes.of_str("Location"), target)
+        let _ = Petard.set_header(std.bytes.of_str("Cache-Control"), std.bytes.of_str("no-store"))
+        let _ = Petard.write_out(std.bytes.of_str("Redirecting to "))
+        let _ = Petard.write_out(target)
+        let _ = Petard.write_out(std.bytes.of_str("\n"))
+    }
+}

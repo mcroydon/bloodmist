@@ -1,0 +1,208 @@
+/// Bloodmist Interactive Edge Console Island (`blood-web`, zero-import `wasm32`).
+///
+/// Hydrates server-rendered HTML in place and talks directly to the live Bloodmist
+/// microservices behind `bloodbal`:
+///   - `POST /api/counter`  (Blood-to-Wasm + `bloodkey` KV)
+///   - `POST /api/lua`      (Lua microVM + isolated `bloodkey` namespace)
+///   - `POST /api/sha256`   (Bare-metal native C microVM)
+///   - `GET  /edge/ping`    (`blood-web` zero-import Cloudflare Worker in Petard HVF/KVM)
+///   - `GET  /v1/metrics`   (Live Petard microVM pool telemetry)
+namespace console_island
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    HitCounter
+    HitLua
+    HitSha256
+    HitEdgePing
+    RefreshMetrics
+}
+
+pub struct State {
+    pub active_service: str
+    pub status_line: str
+    pub response_body: str
+    pub calls_made: u64
+    pub next_req_id: u32
+    pub pending_req: u32
+}
+
+pub fn State.initial(_init: str) -> State {
+    State {
+        active_service: "ready"
+        status_line: "Click any microservice below to execute a real hardware microVM."
+        response_body: "{\"stack\":\"bloodbal -> unix -> petard(HVF/KVM) -> bloodkey\"}"
+        calls_made: 0u64
+        next_req_id: 1u32
+        pending_req: 0u32
+    }
+}
+
+priv struct ReqSpec {
+    label: str
+    method: str
+    url: str
+    body: str
+}
+
+priv fn dispatch_req(mut s: State, mut cmds: web.Cmds<Msg>, spec: ReqSpec) {
+    let rid = s.next_req_id
+    s.next_req_id = rid + 1u32
+    s.pending_req = rid
+    s.active_service = spec.label.clone()
+    s.status_line = "Dispatching ${spec.method} ${spec.url} ..."
+    cmds.fetch_req(rid, spec.method, spec.url, spec.body)
+}
+
+pub fn init(_s: State, _cmds: web.Cmds<Msg>) {}
+
+pub fn on(mut s: State, move msg: Msg, _ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+    match msg {
+        .HitCounter => dispatch_req(mut s, mut cmds, ReqSpec { label: "api_counter (Blood-Wasm + bloodkey)", method: "POST", url: "/api/counter", body: "" })
+        .HitLua => dispatch_req(mut s, mut cmds, ReqSpec { label: "lua_echo (Lua microVM)", method: "POST", url: "/api/lua?from=island", body: "hello-from-blood-web" })
+        .HitSha256 => dispatch_req(mut s, mut cmds, ReqSpec { label: "sha256 (Native microVM)", method: "POST", url: "/api/sha256", body: "bloodmist-edge-stack" })
+        .HitEdgePing => dispatch_req(mut s, mut cmds, ReqSpec { label: "edge_router (blood-web Worker)", method: "GET", url: "/edge/ping?via=island", body: "" })
+        .RefreshMetrics => dispatch_req(mut s, mut cmds, ReqSpec { label: "petard cluster telemetry", method: "GET", url: "/v1/metrics", body: "" })
+    }
+    true
+}
+
+pub fn notify(mut s: State, ev: web.HostEvent, mut _cmds: web.Cmds<Msg>) -> bool {
+    match ev {
+        .FetchOk(id, reply) if id == s.pending_req => {
+            s.calls_made = s.calls_made + 1u64
+            s.status_line = "HTTP ${reply.status} from ${s.active_service} (call #${s.calls_made})"
+            s.response_body = reply.body.trim()
+            true
+        }
+        .FetchErr(id, why) if id == s.pending_req => {
+            s.status_line = "Request failed (${s.active_service}): $why"
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("console")
+        v.div { v =>
+            v.class("console__actions")
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn btn--primary")
+                v.on_click(.HitCounter)
+                v.text("POST /api/counter (Wasm + KV)")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.on_click(.HitLua)
+                v.text("POST /api/lua (Lua VM)")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.on_click(.HitSha256)
+                v.text("POST /api/sha256 (Native VM)")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.on_click(.HitEdgePing)
+                v.text("GET /edge/ping (blood-web)")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.on_click(.RefreshMetrics)
+                v.text("GET /v1/metrics")
+            }
+        }
+        v.div { v =>
+            v.class("console__status")
+            v.span { v => v.class("badge"); v.text(s.active_service) }
+            v.span { v => v.text(s.status_line) }
+        }
+        v.pre { v =>
+            v.class("console__output")
+            v.code { v => v.text(s.response_body) }
+        }
+    }
+}
+
+@export("bw_open")
+pub fn bw_open(init_bytes: [u8]) -> u64 {
+    let raw = std.text.from_utf8_lossy(init_bytes)
+    std.hot.box_new(web.IslandHost.new<State, Msg>(State.initial(raw)))
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<web.IslandHost<State, Msg>>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    h.cmds.clear()
+    let v = web.View.new<Msg>()
+    draw(h.state, mut v)
+    let n = h.mount(move v, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let v = web.View.new<Msg>()
+    draw(h.state, mut v)
+    let n = h.resume(move v, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let val = std.text.from_utf8_lossy(payload)
+    let n = h.dispatch(slot, val, on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let val = std.text.from_utf8_lossy(payload)
+    h.cmds.clear()
+    let dirty = notify(mut h.state, web.HostEvent.decode(kind, req_id, val), mut h.cmds)
+    let n = h.settle(dirty, on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let n = h.flush(mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let empty: [u8; 1] = [0u8]
+        let scratch: [u8; 64] = [0u8; 64]
+        let h = bw_open(empty)
+        let _ = bw_mount(h, mut scratch)
+        let _ = bw_resume(h, mut scratch)
+        let _ = bw_event(h, 0u32, empty, mut scratch)
+        let _ = bw_notify(h, 0u32, 0u32, empty, mut scratch)
+        let _ = bw_flush(h, mut scratch)
+        let _ = bw_close(h)
+    }
+    0x4257_4f50u32
+}

@@ -1,0 +1,21 @@
+/// Pure-Blood `blood-web` zero-import Cloudflare Worker running inside Petard HVF/KVM.
+Package {
+    name: "edge_router"
+    version: "0.1.0"
+    src: "."
+    entry: "edge_router.root"
+    deps: [
+        Dep {
+            name: "web"
+            source: .Git {
+                url: "https://github.com/anomalyco/blood-web.git"
+                rev: "49f7dca595840836a4edbdd2894113de9f5e3cd0"
+                path: "pkg/web"
+            }
+            caps: []
+        }
+    ]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_http_*"] }
+}

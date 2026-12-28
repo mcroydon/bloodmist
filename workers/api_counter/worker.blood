@@ -1,0 +1,97 @@
+/// Bloodmist Edge Counter Microservice (Blood -> wasm32-unknown-unknown -> Petard HVF/KVM -> Bloodkey).
+///
+/// - `GET  /api/counter` -> returns current persisted count as JSON
+/// - `POST /api/counter` -> increments atomic counter in `bloodkey` KV and returns JSON
+namespace api_counter
+
+extern service Petard {
+    fn write_out(buf: [u8]) -> u32 = "petard_write_out"
+    fn req_method(mut dst: [u8]) -> u32 = "petard_req_method"
+    fn req_path(mut dst: [u8]) -> u32 = "petard_req_path"
+    fn set_status(code: u32) -> i32 = "petard_set_status"
+    fn set_header(name: [u8], val: [u8]) -> i32 = "petard_set_header"
+    fn kv_get(key: [u8], mut val: [u8]) -> i32 = "petard_kv_get"
+    fn kv_set(key: [u8], val: [u8]) -> i32 = "petard_kv_set"
+    fn clock_ns() -> i64 = "petard_clock_ns"
+}
+
+priv fn parse_u64_buf(buf: [u8], n: u64) -> u64 {
+    let acc: u64 = 0u64
+    for i in 0u64..n {
+        let c = buf[i]
+        if c >= 48u8 && c <= 57u8 {
+            acc = acc * 10u64 + (c - 48u8).to_u64()
+        }
+    }
+    acc
+}
+
+priv fn fmt_u64_buf(v: u64, mut out: [u8]) -> u64 {
+    if v == 0u64 {
+        out[0u64] = 48u8
+        return 1u64
+    }
+    let tmp = [0u8; 24]
+    let n: u64 = 0u64
+    let cur = v
+    while cur > 0u64 && n < 24u64 {
+        tmp[n] = (48u64 + (cur % 10u64)).to_u8()
+        cur = cur / 10u64
+        n = n + 1u64
+    }
+    for i in 0u64..n {
+        out[i] = tmp[n - 1u64 - i]
+    }
+    n
+}
+
+priv fn buf_eq(a: [u8], alen: u64, b: str) -> bool {
+    let bb = std.bytes.of_str(b)
+    if alen != bb.len() { return false }
+    for i in 0u64..alen {
+        if a[i] != bb[i] { return false }
+    }
+    true
+}
+
+@export("run")
+pub fn handle() {
+    provide { Petard } {
+        let m_buf = [0u8; 16]
+        let m_len = Petard.req_method(mut m_buf).to_u64()
+
+        let key = std.bytes.of_str("count")
+        let v_buf = [0u8; 32]
+        let got = Petard.kv_get(key, mut v_buf)
+        let count: u64 = if got > 0i32 { parse_u64_buf(v_buf, got.to_u64()) } else { 0u64 }
+
+        let is_post = buf_eq(m_buf, m_len, "POST")
+        if is_post {
+            count = count + 1u64
+            let next_buf = [0u8; 24]
+            let next_len = fmt_u64_buf(count, mut next_buf)
+            let _ = Petard.kv_set(key, next_buf[0u64..next_len])
+        }
+
+        let cnt_buf = [0u8; 24]
+        let cnt_len = fmt_u64_buf(count, mut cnt_buf)
+
+        let ts_raw = Petard.clock_ns()
+        let ts_u: u64 = if ts_raw > 0i64 { ts_raw.to_u64() } else { 0u64 }
+        let ts_buf = [0u8; 24]
+        let ts_len = fmt_u64_buf(ts_u, mut ts_buf)
+
+        let _ = Petard.set_status(200u32)
+        let _ = Petard.set_header(std.bytes.of_str("Content-Type"), std.bytes.of_str("application/json; charset=utf-8"))
+        let _ = Petard.set_header(std.bytes.of_str("Cache-Control"), std.bytes.of_str("no-store"))
+        let _ = Petard.set_header(std.bytes.of_str("X-Bloodmist-Service"), std.bytes.of_str("api_counter"))
+
+        let _ = Petard.write_out(std.bytes.of_str("{\"service\":\"api_counter\",\"runtime\":\"blood-wasm\",\"method\":\""))
+        let _ = Petard.write_out(m_buf[0u64..m_len])
+        let _ = Petard.write_out(std.bytes.of_str("\",\"count\":"))
+        let _ = Petard.write_out(cnt_buf[0u64..cnt_len])
+        let _ = Petard.write_out(std.bytes.of_str(",\"kv\":\"bloodkey\",\"clock_ns\":"))
+        let _ = Petard.write_out(ts_buf[0u64..ts_len])
+        let _ = Petard.write_out(std.bytes.of_str("}\n"))
+    }
+}

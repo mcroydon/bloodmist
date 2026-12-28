@@ -1,0 +1,50 @@
+# Bloodmist Edge Workers Manifest (`petard daemon --config config/workers.toml`)
+# Runs a blood-web zero-import Cloudflare Worker + static site alongside Blood-to-Wasm,
+# Lua, and bare-metal native C microservices backed by bloodkey KV.
+
+unix = "/tmp/bloodmist-petard.sock"
+workers = 4
+kv_backend = "bloodkey://127.0.0.1:6379"
+lua_guest = "../petard/target/guests/lua_guest.bin"
+wasm_guest = "../petard/target/guests/wasm_guest.bin"
+timeout_ms = 500
+
+# 1. Web Frontend & Edge Router (`blood-web` zero-import Cloudflare Worker + hashed static dist/)
+[[app]]
+name = "edge_router"
+kind = "wasm"
+route = "/"
+src = "target/edge_router.wasm"
+assets_dir = "target/dist"
+
+# 2. Blood-to-Wasm JSON Edge Counter backed by live `bloodkey` KV (`petard:api_counter:count`)
+[[app]]
+name = "api_counter"
+kind = "wasm"
+route = "/api/counter"
+src = "target/api_counter.wasm"
+allow_kv = true
+allow_clock = true
+
+# 3. Blood-to-Wasm URL Shortener & Edge Redirector (`POST /go` -> 201, `GET /go/<slug>` -> 302)
+[[app]]
+name = "shortener"
+kind = "wasm"
+route = "/go"
+src = "target/shortener.wasm"
+allow_kv = true
+
+# 4. Lua JSON Microservice proving isolated per-app `bloodkey` KV namespaces
+[[app]]
+name = "lua_echo"
+kind = "lua"
+route = "/api/lua"
+src = "workers/lua/hello.lua"
+allow_kv = true
+
+# 5. Bare-metal native C SHA-256 microVM (~30 us warm snapshot restore)
+[[app]]
+name = "sha256"
+kind = "native"
+route = "/api/sha256"
+image = "../petard/target/guests/sha256.bin"

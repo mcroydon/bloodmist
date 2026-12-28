@@ -1,0 +1,10 @@
+Workspace {
+    toolchain: "0.0.25"
+    members: [
+        "web/island",
+        "web/site",
+        "workers/edge_router",
+        "workers/api_counter",
+        "workers/shortener",
+    ]
+}

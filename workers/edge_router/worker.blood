@@ -1,0 +1,55 @@
+/// Bloodmist Edge Router Worker (`blood-web` zero-import `wasm32` Cloudflare Worker protocol).
+///
+/// Runs directly inside a Petard hardware microVM (no JS shim, no Node, no Wrangler!):
+///   - `GET /edge/ping` -> JSON response from `web.WorkerAction.json`
+///   - `GET /docs`      -> `302` redirect to `/about/`
+///   - Everything else  -> `web.WorkerAction.asset_with` with strict CSP & security headers,
+///                         instructing Petard to serve the compiled `blood-web` static site!
+namespace edge_router
+
+priv fn security_headers() -> Vec<web.Header> {
+    let hs: Vec<web.Header> = []
+    hs.push(web.Header.new(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    ))
+    hs.push(web.Header.new("Referrer-Policy", "strict-origin-when-cross-origin"))
+    hs.push(web.Header.new("Permissions-Policy", "camera=(), microphone=(), geolocation=()"))
+    hs.push(web.Header.new("X-Bloodmist-Edge", "blood-web-wasm"))
+    hs
+}
+
+pub fn handle(req: web.WorkerReq) -> web.WorkerAction {
+    if req.path == "/edge/ping" {
+        let body = "{\"ok\":true,\"platform\":\"bloodmist\",\"worker\":\"edge_router\",\"protocol\":\"blood-web\",\"method\":\"${req.method}\",\"host\":\"${req.host}\",\"path\":\"${req.path}\",\"query\":\"${req.query}\"}\n"
+        let hs: Vec<web.Header> = []
+        hs.push(web.Header.new("Content-Type", "application/json; charset=utf-8"))
+        hs.push(web.Header.new("Cache-Control", "no-store"))
+        hs.push(web.Header.new("X-Bloodmist-Edge", "blood-web-wasm"))
+        return web.WorkerAction.Reply { status: 200u16, headers: move hs, body }
+    }
+
+    if req.path == "/docs" || req.path == "/docs/" {
+        return web.WorkerAction.redirect(302u16, "/about/")
+    }
+
+    web.WorkerAction.asset_with(security_headers(), false)
+}
+
+@export("bw_http_handle")
+pub fn bw_http_handle(in_bytes: [u8], mut out: [u8]) -> u32 {
+    let raw = std.text.from_utf8_lossy(in_bytes)
+    let req = web.WorkerReq.parse(raw)
+    let action = handle(req)
+    web.WorkerAction.write_into(action, mut out)
+}
+
+@export("bw_http_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let empty: [u8; 1] = [0u8]
+        let scratch: [u8; 2048] = [0u8; 2048]
+        let _ = bw_http_handle(empty, mut scratch)
+    }
+    0x4257_4f50u32
+}
