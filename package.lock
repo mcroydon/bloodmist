@@ -1,6 +1,100 @@
 Lock {
   deps: [
     LockedDep {
+      name: "abi"
+      url: "https://github.com/mcroydon/petard.git"
+      version: "0.3.0"
+      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+      hash: "blake3:737e881b711c6038d8e15f6bb88f7034812b92847328b6d6c60bd7c2d6af9d89"
+      path: "pkg/abi"
+    }
+    LockedDep {
+      name: "daemon"
+      url: "https://github.com/mcroydon/petard.git"
+      version: "0.3.0"
+      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+      hash: "blake3:ff8a80631e155aa1e7642204c0b7004b74a734d5310e1abb333722c3a7364601"
+      path: "pkg/daemon"
+      deps: ["abi", "hv", "kvclient", "loader", "petard", "policy", "snapshot"]
+      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "h1"
+      url: "https://github.com/mcroydon/bloodbal.git"
+      version: "0.3.1"
+      commit: "b491d905d3c6aaa9be04dcb1ca459a38ec841db6"
+      hash: "blake3:77844a21cdbd8d0151be8531b68d7ece7854727f5e4afd34bca3b065a600903e"
+      path: "pkg/h1"
+    }
+    LockedDep {
+      name: "hv"
+      url: "https://github.com/mcroydon/petard.git"
+      version: "0.3.0"
+      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+      hash: "blake3:5958573692928ab14eef1d124fa13c158fadbe45b0e08e6bca026b09c534976e"
+      path: "pkg/hv"
+      deps: ["abi"]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "kvclient"
+      url: "https://github.com/mcroydon/petard.git"
+      version: "0.3.0"
+      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+      hash: "blake3:5af9b6d96da5e053b8a60b5fa383c435c56f8ad705ea7b76eef9c07aa48ab4aa"
+      path: "pkg/kvclient"
+      caps: [.Net]
+    }
+    LockedDep {
+      name: "loader"
+      url: "https://github.com/mcroydon/petard.git"
+      version: "0.3.0"
+      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+      hash: "blake3:4925442b4247513ed05606531e15355d7fd8aa9bbdc61bbf068bce33452a9925"
+      path: "pkg/loader"
+      deps: ["abi"]
+    }
+    LockedDep {
+      name: "petard"
+      url: "https://github.com/mcroydon/petard.git"
+      version: "0.3.0"
+      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+      hash: "blake3:6ecf6944e055de6c1aad1472b051bb625feccc680af52a65e404bf04591bc929"
+      path: "pkg/petard"
+      deps: ["abi", "hv", "kvclient", "loader", "policy", "snapshot"]
+      caps: [.Clock, .Net, .Random]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "policy"
+      url: "https://github.com/mcroydon/petard.git"
+      version: "0.3.0"
+      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+      hash: "blake3:6f7f70505bd991bac3c79d3f53e7a6b4824558b307bf3b6cb48786c445bea820"
+      path: "pkg/policy"
+      deps: ["abi"]
+    }
+    LockedDep {
+      name: "snapshot"
+      url: "https://github.com/mcroydon/petard.git"
+      version: "0.3.0"
+      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+      hash: "blake3:7cf8a4ba1d06e5e3ed9a5902abb611d2a473f476cfc830fbf4dca55a8e44a36b"
+      path: "pkg/snapshot"
+      deps: ["abi", "hv"]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "store"
+      url: "https://github.com/mcroydon/bloodkey.git"
+      version: "0.1.0"
+      commit: "cf632f05e5ed61fff4bec136f9e832baad0847d0"
+      hash: "blake3:9a33efa5f4d92a214d37acebffc563583fb373b68ba16daba092812812571dbb"
+      path: "pkg/store"
+      caps: [.Clock]
+    }
+    LockedDep {
       name: "web"
       url: "https://github.com/anomalyco/blood-web.git"
       version: "0.1.0"

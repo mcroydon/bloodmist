@@ -1,0 +1,59 @@
+/// Single-binary Direct Blood-to-Blood Cloudflare Workers Host (`bloodmist`).
+///
+/// Embeds:
+///   - `bloodbal` (`pkg/h1`): zero-alloc, CVE-hardened RFC 9112/9110 HTTP/1.1 parser & keep-alive
+///   - `petard` (`pkg/daemon` + `pkg/hv`): Apple Silicon HVF / Linux KVM sub-ms microVM runtime
+///   - `bloodkey` (`pkg/store`): in-process Valkey data store (zero TCP/RESP2 hops!)
+Package {
+    name: "bloodmist"
+    version: "0.2.0"
+    src: "."
+    entry: "bloodmist.main"
+    deps: [
+        Dep {
+            name: "h1"
+            source: .Git {
+                url: "https://github.com/mcroydon/bloodbal.git"
+                rev: "b491d905d3c6aaa9be04dcb1ca459a38ec841db6"
+                path: "pkg/h1"
+            }
+            caps: []
+        }
+        Dep {
+            name: "store"
+            source: .Git {
+                url: "https://github.com/mcroydon/bloodkey.git"
+                rev: "cf632f05e5ed61fff4bec136f9e832baad0847d0"
+                path: "pkg/store"
+            }
+            caps: [.Clock]
+        }
+        Dep {
+            name: "abi"
+            source: .Git {
+                url: "https://github.com/mcroydon/petard.git"
+                rev: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+                path: "pkg/abi"
+            }
+        }
+        Dep {
+            name: "hv"
+            source: .Git {
+                url: "https://github.com/mcroydon/petard.git"
+                rev: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+                path: "pkg/hv"
+            }
+            allow_ffi: true
+        }
+        Dep {
+            name: "daemon"
+            source: .Git {
+                url: "https://github.com/mcroydon/petard.git"
+                rev: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
+                path: "pkg/daemon"
+            }
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+            allow_ffi: true
+        }
+    ]
+}

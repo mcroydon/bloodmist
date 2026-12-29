@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""End-to-end verification & keep-alive latency benchmark for the Direct Blood-to-Blood
+single-binary `target/bloodmist` host (668 KB):
+  bloodbal/pkg/h1 -> petard DirectRuntime (HVF/KVM) -> bloodkey/pkg/store
+  ZERO Unix sockets. ZERO TCP loopback hops. ZERO HTTP re-parsing. ZERO RESP2 framing.
+"""
+
+import hashlib
+import http.client
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+BLOODMIST_BIN = os.path.join(ROOT, "target", "bloodmist")
+WORKERS_TOML = os.path.join(ROOT, "config", "workers.toml")
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def req(conn, method, path, body=b"", headers=None):
+    hdrs = {"User-Agent": "bloodmist-direct-probe/0.2"}
+    if headers:
+        hdrs.update(headers)
+    conn.request(method, path, body=body, headers=hdrs)
+    r = conn.getresponse()
+    data = r.read()
+    return r.status, {k.lower(): v for k, v in r.getheaders()}, data
+
+
+def main():
+    if not (os.path.isfile(BLOODMIST_BIN) and os.access(BLOODMIST_BIN, os.X_OK)):
+        print(f"ERROR: missing {BLOODMIST_BIN}", file=sys.stderr)
+        sys.exit(2)
+
+    port = free_port()
+    proc = subprocess.Popen(
+        [BLOODMIST_BIN, "--config", WORKERS_TOML, "--bind", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+
+    results = []
+
+    def check(name, cond, detail=""):
+        results.append((name, cond, detail))
+        print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
+
+    try:
+        health = None
+        for _ in range(60):
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+                st, _, b = req(c, "GET", "/health")
+                c.close()
+                if st == 200:
+                    health = json.loads(b.decode())
+                    break
+            except Exception:
+                time.sleep(0.05)
+
+        check(
+            "direct:health_embedded_bloodkey",
+            health is not None and health.get("ok") is True and health.get("mode") == "direct" and health.get("kv_backend") == "bloodkey-embedded" and health.get("apps") == 5,
+            f"health={health}",
+        )
+
+        # Reuse ONE single HTTP/1.1 Keep-Alive connection across ALL endpoints!
+        ka = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+        try:
+            st, h, b = req(ka, "GET", "/")
+            html = b.decode("utf-8", errors="replace")
+            m = re.search(r'(/assets/console_island[.-][a-f0-9]+\.wasm)', html)
+            check(
+                "direct:blood_web_home_ssr_and_csp",
+                st == 200 and h.get("x-bloodmist-mode") == "direct" and h.get("x-bloodmist-edge") == "blood-web-wasm" and "Aerosolized edge compute" in html and m is not None,
+                f"status={st} via={h.get('via')} island={m.group(1) if m else None}",
+            )
+
+            st_w, h_w, b_w = req(ka, "GET", m.group(1) if m else "/missing")
+            check(
+                "direct:wasm_island_asset",
+                st_w == 200 and h_w.get("content-type") == "application/wasm" and b_w[:4] == b"\x00asm",
+                f"bytes={len(b_w)} cc={h_w.get('cache-control')}",
+            )
+
+            st_a, _, b_a = req(ka, "GET", "/about/")
+            check(
+                "direct:about_tier0_zero_js",
+                st_a == 200 and "<script" not in b_a.decode("utf-8", errors="replace"),
+                f"bytes={len(b_a)}",
+            )
+
+            st_d, h_d, _ = req(ka, "GET", "/docs")
+            check("direct:blood_web_302_redirect", st_d == 302 and h_d.get("location") == "/about/", f"status={st_d}")
+
+            st_p, _, b_p = req(ka, "GET", "/edge/ping?via=direct")
+            jp = json.loads(b_p)
+            check("direct:blood_web_json_reply", st_p == 200 and jp.get("query") == "via=direct", f"json={jp}")
+
+            st_c1, _, b_c1 = req(ka, "POST", "/api/counter")
+            st_c2, _, b_c2 = req(ka, "POST", "/api/counter")
+            jc1, jc2 = json.loads(b_c1), json.loads(b_c2)
+            check(
+                "direct:blood_wasm_counter_in_process_bloodkey",
+                st_c1 == 200 and st_c2 == 200 and jc1.get("count") == 1 and jc2.get("count") == 2,
+                f"counts=[{jc1.get('count')},{jc2.get('count')}]",
+            )
+
+            st_s1, _, b_s1 = req(ka, "POST", "/go", body=b"direct=https://github.com/mcroydon/bloodmist")
+            st_s2, h_s2, _ = req(ka, "GET", "/go/direct")
+            check(
+                "direct:url_shortener_201_302",
+                st_s1 == 201 and st_s2 == 302 and h_s2.get("location") == "https://github.com/mcroydon/bloodmist",
+                f"create={st_s1} redirect={st_s2}->{h_s2.get('location')}",
+            )
+
+            st_l, _, b_l = req(ka, "POST", "/api/lua?mode=direct", body=b"zero-sockets")
+            jl = json.loads(b_l)
+            check(
+                "direct:lua_isolated_in_process_bloodkey",
+                st_l == 200 and jl.get("echo") == "zero-sockets" and jl.get("kv_isolation") == "isolated",
+                f"json={jl}",
+            )
+
+            st_h, _, b_h = req(ka, "POST", "/api/sha256", body=b"direct-blood-to-blood")
+            check(
+                "direct:native_sha256",
+                st_h == 200 and b_h.decode().strip() == hashlib.sha256(b"direct-blood-to-blood").hexdigest(),
+                f"sha256={b_h.decode().strip()[:16]}...",
+            )
+
+            st_kv, _, b_kv = req(ka, "GET", "/v1/kv/stats")
+            jkv = json.loads(b_kv)
+            check(
+                "direct:embedded_bloodkey_store_stats",
+                st_kv == 200 and jkv.get("backend") == "bloodkey-embedded" and jkv.get("dbsize", 0) >= 3 and jkv.get("keyspace_hits", 0) >= 2,
+                f"stats={jkv}",
+            )
+
+            # CVE-hardened bloodbal/h1 smuggling rejection check (CL + TE conflict -> 400!)
+            with socket.create_connection(("127.0.0.1", port), timeout=2.0) as raw_s:
+                raw_s.sendall(
+                    b"POST /api/sha256 HTTP/1.1\r\n"
+                    b"Host: localhost\r\n"
+                    b"Content-Length: 4\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                    b"0\r\n\r\n"
+                )
+                raw_resp = raw_s.recv(1024)
+            check(
+                "direct:bloodbal_h1_rejects_cl_te_smuggling",
+                b"400 Bad Request" in raw_resp,
+                f"resp={raw_resp.splitlines()[0] if raw_resp else b''}",
+            )
+
+            # Microbenchmark 1: 200 warm Keep-Alive Native SHA-256 microVM calls (ZERO sockets between layers!)
+            # Warm once so hot VM is sha256.bin
+            req(ka, "POST", "/api/sha256", body=b"warm")
+            t0 = time.monotonic()
+            for _ in range(200):
+                st_b, _, _ = req(ka, "POST", "/api/sha256", body=b"bench")
+                assert st_b == 200
+            sha_ms = (time.monotonic() - t0) * 1000.0
+            sha_rps = 200.0 / (sha_ms / 1000.0)
+            check(
+                "bench:200_keepalive_native_microvm",
+                True,
+                f"200 runs in {sha_ms:.1f}ms ({sha_ms/200.0*1000.0:.0f} us/req, {sha_rps:,.0f} req/s)",
+            )
+
+            # Microbenchmark 2: 200 warm Keep-Alive Blood-to-Wasm + Embedded bloodkey KV calls!
+            req(ka, "POST", "/api/counter")
+            t1 = time.monotonic()
+            for _ in range(200):
+                st_b, _, _ = req(ka, "POST", "/api/counter")
+                assert st_b == 200
+            wasm_ms = (time.monotonic() - t1) * 1000.0
+            wasm_rps = 200.0 / (wasm_ms / 1000.0)
+            check(
+                "bench:200_keepalive_blood_wasm_plus_bloodkey",
+                True,
+                f"200 runs in {wasm_ms:.1f}ms ({wasm_ms/200.0*1000.0:.0f} us/req, {wasm_rps:,.0f} req/s)",
+            )
+        finally:
+            ka.close()
+    finally:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=3.0)
+        except Exception:
+            proc.kill()
+
+    passed = sum(1 for _, ok, _ in results if ok)
+    total = len(results)
+    print(f"\nSummary: {passed}/{total} Direct Blood-to-Blood probes passed")
+    sys.exit(0 if passed == total else 1)
+
+
+if __name__ == "__main__":
+    main()

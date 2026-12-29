@@ -8,14 +8,16 @@
 - [x] Polyglot hardware-isolated microservices: Blood-to-Wasm JSON APIs (`api_counter`, `shortener` 201/302), isolated Lua microservice (`lua_echo`), and bare-metal native C microVM (`sha256`)
 - [x] Automated 12-probe end-to-end verification suite (`tools/e2e_probe.py`)
 
-## v0.2.0 — Direct Blood-to-Blood Embedding (Zero Inter-Tier Sockets!)
-Eliminate the Unix-socket + HTTP-reparse hop between `bloodbal` ↔ `petard` and the TCP + RESP2 hop between `petard` ↔ `bloodkey`:
-- [ ] **Single-binary Bloodmist host:** import `bloodbal` (`pkg/h1` + `pkg/proxy`), `petard` (`pkg/petard` + `pkg/daemon`), and `bloodkey` (`pkg/store`) directly as Blood packages in one binary — dispatching parsed HTTP requests straight into `petard` via in-memory Blood structs (zero HTTP re-serialization) and invoking `bloodkey`'s KV/cache directly via a Blood service/effect (zero RESP2/TCP overhead)
+## v0.2.0 — Direct Blood-to-Blood Single-Binary Host (Zero Inter-Tier Sockets!) ✅ (Current)
+Eliminated the Unix-socket + HTTP-reparse hop between `bloodbal` ↔ `petard` and the TCP + RESP2 hop between `petard` ↔ `bloodkey`:
+- [x] **Single-binary Bloodmist host (`target/bloodmist`, ~670 KB):** imports `bloodbal` (`pkg/h1`), `petard` (`pkg/daemon` `DirectRuntime` + `pkg/hv`), and `bloodkey` (`pkg/store`) directly as pinned Blood packages in one binary — non-blocking `std.sys.Poll` (kqueue/epoll) concurrent HTTP/1.1 Keep-Alive reactor dispatching parsed requests straight into hardware HVF/KVM microVMs and in-process `bloodkey` `store.Store` (`7,128 req/s` native microVM / `1,041 req/s` Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!)
+- [x] **Embedded `bloodkey` telemetry (`GET /v1/kv/stats`):** live in-process Valkey `dbsize`, `keyspace_hits`, and `keyspace_misses` with zero RESP2/TCP overhead
 - [ ] **Linux `/dev/kvm` in-process multi-VM pool:** create `N` independent hardware VMs (`KVM_CREATE_VM`) directly inside the single `bloodmist` process
-- [ ] **macOS Apple Silicon HVF zero-copy shared-memory IPC:** because macOS `Hypervisor.framework` enforces one `hv_vm_create()` per OS process, replace HTTP-over-Unix-socket between the `bloodbal` front door and child HVF worker processes with a lock-free `mmap` shared-memory ring buffer + kqueue/pipe wakeup (preserving double OS + hardware isolation with zero HTTP re-parsing)
+- [ ] **macOS Apple Silicon HVF zero-copy shared-memory IPC:** lock-free `mmap` shared-memory ring buffer + kqueue/pipe wakeup when scaling across `N` child HVF worker processes on macOS (where `Hypervisor.framework` enforces one `hv_vm_create()` per OS process)
 
 ## v0.3.0 — Developer Experience, Event Triggers & Production Edge
 - [ ] **`bloodmist dev`:** single-command hot-reload dev server rebuilding changed `.blood` workers, `blood-web` islands/SSG, and `.lua` scripts automatically
 - [ ] **`bloodmist deploy` / live worker registry:** zero-downtime hot-swapping of workers via `POST /v1/apps`
 - [ ] **Cron & `bloodkey` Stream triggers:** run workers on schedules or Redis/Valkey Stream events alongside HTTP requests
+- [ ] **OpenTelemetry end-to-end tracing & metrics (`pkg/otel`):** Unified OTLP trace export with W3C `traceparent` stitching `bloodbal` ingress → `petard` microVM restore/run → `bloodkey` KV ops in a single distributed trace
 - [ ] **TLS termination & edge rate-limiting:** direct `bloodkey`-backed rate-limiting inside `bloodbal` + HTTPS listener support

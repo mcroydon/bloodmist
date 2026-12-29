@@ -1,0 +1,506 @@
+/// Bloodmist v0.2.0 — Direct Blood-to-Blood Single-Binary Cloudflare Workers Host.
+///
+/// Zero Unix sockets. Zero loopback TCP hops. Zero HTTP re-parsing. Zero RESP2 framing.
+/// Non-blocking `std.sys.Poll` (kqueue/epoll) reactor supporting concurrent persistent
+/// HTTP/1.1 Keep-Alive browser connections in one ~670 KB native binary:
+///
+///   Client (concurrent HTTP/1.1 Keep-Alive via `std.sys.Poll`)
+///     -> bloodbal `h1.parse_request_head_into` (zero-alloc, CVE-hardened RFC 9112/9110)
+///     -> petard `daemon.DirectRuntime.dispatch` (in-process HVF/KVM microVM snapshot)
+///     -> bloodkey `store.Store` (in-process Valkey data store with `petard:<app>:` isolation)
+namespace bloodmist
+
+priv const BLOODMIST_VERSION: str = "0.2.0"
+priv const MAX_REQ_BODY: u64 = 1_048_576u64
+priv const MAX_CLIENTS: u64 = 256u64
+priv const IDLE_TIMEOUT_MS: u64 = 30_000u64
+priv const TOKEN_LISTENER: u64 = 1u64
+priv const TOKEN_CLIENT_BASE: u64 = 100u64
+
+priv struct ClientSlot {
+    alive: bool
+    raw_fd: i32
+    rx: std.bytes.Bytes
+    last_active_ms: u64
+}
+
+priv fn ClientSlot.empty() -> ClientSlot {
+    ClientSlot {
+        alive: false
+        raw_fd: -1i32
+        rx: std.bytes.Bytes.new()
+        last_active_ms: 0u64
+    }
+}
+
+priv fn parse_u16_arg(s: str) -> Option<u16> {
+    let v = try { std.num.parse_u64(s)? } catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if v > 0u64 && v <= 65535u64 { .Some(v.to_u16()) } else { .None }
+}
+
+priv fn close_slot(mut slots: Vec<ClientSlot>, mut poll: std.sys.Poller, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+    if !slots[idx].alive { return }
+    let rfd = slots[idx].raw_fd
+    slots[idx].alive = false
+    slots[idx].raw_fd = -1i32
+    slots[idx].rx.clear()
+    if rfd >= 0i32 {
+        let _ = try { std.sys.Poll.deregister(mut poll, rfd)?; true } catch { std.sys.IoError { .. } => false }
+        std.sys.Net.close_quiet(std.os.from_raw(rfd))
+    }
+}
+
+priv fn send_all_raw(raw_fd: i32, data: [u8]) -> bool needs { std.sys.Net } {
+    if data.len() == 0u64 { return true }
+    let buf = std.bytes.Bytes.with_capacity(data.len())
+    buf.push_bytes(data)
+    let f = std.os.from_raw(raw_fd)
+    let off: u64 = 0u64
+    let ok = true
+    while off < buf.len() {
+        let sent = try {
+            std.sys.Net.send_from(f, buf, off)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == .WouldBlock { continue }
+                ok = false
+                break
+            }
+        }
+        if sent == 0u64 { ok = false; break }
+        off = off + sent
+    }
+    let _ = std.os.into_raw(move f)
+    ok
+}
+
+priv fn send_direct_resp(raw_fd: i32, resp: daemon.DirectResponse, keep_alive: bool) -> bool needs { std.sys.Net } {
+    let conn_hdr = if keep_alive { "keep-alive" } else { "close" }
+    let head = "HTTP/1.1 ${resp.status_line}\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.content_length}\r\nConnection: ${conn_hdr}\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\nVia: 1.1 bloodmist\r\n${resp.extra_headers}\r\n"
+    let hb = std.bytes.of_str(head)
+    if !send_all_raw(raw_fd, hb) { return false }
+    if !resp.is_head && resp.body.len() > 0u64 {
+        return send_all_raw(raw_fd, resp.body)
+    }
+    true
+}
+
+priv fn send_simple_err(raw_fd: i32, status: str, body: str) needs { std.sys.Net } {
+    let bb = std.bytes.of_str(body)
+    let head = "HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${bb.len()}\r\nConnection: close\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
+    let _ = send_all_raw(raw_fd, std.bytes.of_str(head))
+    let _ = send_all_raw(raw_fd, bb)
+}
+
+priv fn headers_to_block(buf: [u8], headers: [h1.Header]) -> str {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    for i in 0u64..headers.len() {
+        let h = headers[i]
+        out.push_bytes(h.name.slice(buf))
+        out.push_str(": ")
+        out.push_bytes(h.value.slice(buf))
+        out.push_byte('\n')
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Attempts to parse and serve one complete HTTP/1.1 request from `rx`.
+/// Returns: `0` = need more bytes, `1` = served & keep-alive, `2` = close connection.
+priv fn try_serve_one(
+    raw_fd: i32
+    mut rx: std.bytes.Bytes
+    h1_limits: h1.Limits
+    mut scratch_headers: Vec<h1.Header>
+    mut rt: daemon.DirectRuntime
+    bk_store: std.sync.Mutex<store.Store>
+) -> u8 needs {
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random
+} {
+    if rx.len() == 0u64 { return 0u8 }
+
+    scratch_headers.clear()
+    let meta = match h1.parse_request_head_into(rx.view_of(), h1_limits, mut scratch_headers) {
+        .Complete { meta } => meta
+        .Incomplete => {
+            if rx.len() >= h1_limits.max_head_bytes {
+                send_simple_err(raw_fd, "431 Request Header Fields Too Large", "{\"error\":\"headers_too_large\"}\n")
+                return 2u8
+            }
+            return 0u8
+        }
+        .Error { .. } => {
+            send_simple_err(raw_fd, "400 Bad Request", "{\"error\":\"bad_http_request\"}\n")
+            return 2u8
+        }
+    }
+
+    // Check if complete body is already buffered in `rx` before consuming head
+    let body = Vec.new<u8>()
+    let total_consume: u64 = meta.head_len
+    let keep_alive = meta.keep_alive
+
+    match meta.framing {
+        .None => {}
+        .ContentLength { len } => {
+            if len > MAX_REQ_BODY {
+                send_simple_err(raw_fd, "413 Content Too Large", "{\"error\":\"body_too_large\"}\n")
+                return 2u8
+            }
+            if rx.len() < meta.head_len + len {
+                return 0u8
+            }
+            let rv = rx.view_of()
+            for bi in 0u64..len { body.push(rv[meta.head_len + bi]) }
+            total_consume = meta.head_len + len
+        }
+        .Chunked => {
+            let dec = h1.ChunkDecoder.new(h1_limits)
+            let pos = meta.head_len
+            let rv = rx.view_of()
+            let done_chunk = false
+            while !done_chunk {
+                if pos >= rv.len() { return 0u8 }
+                match dec.decode(rv[pos..rv.len()]) {
+                    .Data { span, consumed } => {
+                        let chunk = span.slice(rv[pos..rv.len()])
+                        if body.len() + chunk.len() > MAX_REQ_BODY {
+                            send_simple_err(raw_fd, "413 Content Too Large", "{\"error\":\"body_too_large\"}\n")
+                            return 2u8
+                        }
+                        for ci in 0u64..chunk.len() { body.push(chunk[ci]) }
+                        pos = pos + consumed
+                    }
+                    .Progress { consumed } => {
+                        pos = pos + consumed
+                    }
+                    .NeedMore => return 0u8
+                    .Done { consumed } => {
+                        pos = pos + consumed
+                        done_chunk = true
+                    }
+                    .Error { .. } => {
+                        send_simple_err(raw_fd, "400 Bad Request", "{\"error\":\"bad_chunked_body\"}\n")
+                        return 2u8
+                    }
+                }
+            }
+            total_consume = pos
+        }
+        .UntilEof => {
+            keep_alive = false
+        }
+    }
+
+    // Extract head strings cleanly, then consume entire request from `rx`
+    let rv_head = rx.view_of()
+    let method = std.text.from_utf8_lossy(meta.method_span.slice(rv_head))
+    let raw_target = std.text.from_utf8_lossy(meta.target.slice(rv_head))
+    let host = match meta.host {
+        .Some(hs) => std.text.from_utf8_lossy(hs.slice(rv_head))
+        .None => ""
+    }
+    let headers_block = headers_to_block(rv_head, scratch_headers)
+    rx.consume(total_consume)
+
+    // Built-in embedded bloodkey store telemetry endpoint
+    let (req_path, _) = daemon.split_target(raw_target)
+    if method == "GET" && req_path == "/v1/kv/stats" {
+        let now_ms = store.now_wall_ms()
+        let stats_json = bk_store.with { mut st =>
+            let nkeys = st.dbsize(0u64, now_ms)
+            "{\"backend\":\"bloodkey-embedded\",\"mode\":\"direct\",\"dbsize\":${nkeys},\"keyspace_hits\":${st.keyspace_hits},\"keyspace_misses\":${st.keyspace_misses}}\n"
+        }
+        let sb = std.bytes.of_str(stats_json)
+        let bv = Vec.with_capacity<u8>(sb.len())
+        for i in 0u64..sb.len() { bv.push(sb[i]) }
+        let resp = daemon.DirectResponse {
+            status_code: 200u32
+            status_line: "200 OK"
+            content_type: "application/json"
+            extra_headers: "X-Bloodmist-Mode: direct\r\n"
+            body: move bv
+            content_length: sb.len()
+            is_head: false
+        }
+        let sent_ok = send_direct_resp(raw_fd, resp, keep_alive)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+
+    // Direct Blood-to-Blood dispatch:
+    //   bloodbal/h1 -> petard DirectRuntime (HVF/KVM) -> bloodkey store.Store!
+    let dreq = daemon.DirectRequest {
+        method: method
+        raw_target: raw_target
+        host: host
+        headers_block: headers_block
+        body: move body
+    }
+    let dresp = rt.dispatch(
+        dreq,
+        { k, max_cap =>
+            let now_ms = store.now_wall_ms()
+            bk_store.with { mut st =>
+                match st.get_string(0u64, store.Key.from_str(k), now_ms) {
+                    .Hit { data } => {
+                        let dv = data.view_of()
+                        let lim = if dv.len() < max_cap { dv.len() } else { max_cap }
+                        let out = Vec.with_capacity<u8>(lim)
+                        for i in 0u64..lim { out.push(dv[i]) }
+                        .Some(move out)
+                    }
+                    _ => .None
+                }
+            }
+        },
+        { k, val =>
+            let now_ms = store.now_wall_ms()
+            let vb = std.bytes.Bytes.with_capacity(val.len())
+            vb.push_bytes(val)
+            bk_store.with { mut st =>
+                match st.set_string(0u64, store.Key.from_str(k), move vb, store.SetOptions {}, now_ms) {
+                    .Ok { .. } => true
+                    _ => false
+                }
+            }
+        },
+    )
+
+    let sent_ok = send_direct_resp(raw_fd, dresp, keep_alive)
+    if sent_ok && keep_alive { 1u8 } else { 2u8 }
+}
+
+priv fn run_direct(config_path: str, bind_override: str, port_override: Option<u16>) -> u8 needs {
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio
+} {
+    let text = try {
+        std.sys.Fs.read_text(config_path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodmist: cannot read manifest '${config_path}'")
+            return 1u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bloodmist: invalid UTF-8 in '${config_path}'")
+            return 1u8
+        }
+    }
+
+    let cfg = try {
+        daemon.parse_manifest(text)?
+    } catch {
+        daemon.ManifestError { detail } => {
+            std.sys.Stdio.eprintln("bloodmist: manifest error: ${detail}")
+            return 2u8
+        }
+    }
+
+    let bind = if bind_override != "" { bind_override.clone() } else { cfg.bind.clone() }
+    let port: u16 = match port_override {
+        .Some(p) => p
+        .None => 8080u16
+    }
+
+    // 1. Embedded `petard` DirectRuntime (pre-warms Apple Silicon HVF / Linux KVM microVM!)
+    let rt = try {
+        daemon.DirectRuntime.load(move cfg, "bloodkey-embedded")?
+    } catch {
+        daemon.DirectError { detail } => {
+            std.sys.Stdio.eprintln("bloodmist: runtime init failed: ${detail}")
+            return 1u8
+        }
+    }
+
+    // 2. Non-blocking HTTP/1.1 TCP listener + `std.sys.Poll` (kqueue/epoll)
+    let addr = try {
+        std.sys.SocketAddr.parse_ip(bind, port)?
+    } catch {
+        std.Malformed { .. } => {
+            daemon.DirectRuntime.close(move rt)
+            std.sys.Stdio.eprintln("bloodmist: invalid bind address '${bind}:${port}'")
+            return 2u8
+        }
+    }
+    let listener = try {
+        std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 256i32, v6_only: .None })?
+    } catch {
+        std.sys.IoError { .. } => {
+            daemon.DirectRuntime.close(move rt)
+            std.sys.Stdio.eprintln("bloodmist: failed to listen on ${bind}:${port}")
+            return 1u8
+        }
+    }
+    let _ = try { std.sys.Net.set_nonblocking(listener, true)?; true } catch { std.sys.IoError { .. } => false }
+
+    let poll = try {
+        std.sys.Poll.open()?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Net.close_quiet(move listener)
+            daemon.DirectRuntime.close(move rt)
+            std.sys.Stdio.eprintln("bloodmist: failed to open poller")
+            return 1u8
+        }
+    }
+    let raw_listener = std.os.into_raw(move listener)
+    let _ = try {
+        std.sys.Poll.register(mut poll, raw_listener, std.sys.Token { raw: TOKEN_LISTENER }, std.sys.Interest.of(.Readable))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+
+    // 3. Embedded `bloodkey` in-memory Valkey Store (zero TCP / zero RESP2!)
+    let bk_store = std.sync.Mutex.new(store.Store.new(16u32))
+
+    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store) listening on http://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(banner))?; true } catch { std.sys.IoError { .. } => false }
+
+    let slots = Vec.with_capacity<ClientSlot>(MAX_CLIENTS)
+    for _ in 0u64..MAX_CLIENTS { slots.push(ClientSlot.empty()) }
+    let events = Vec.with_capacity<std.sys.PollEvent>(64u64)
+    let h1_limits = h1.Limits.default()
+    let scratch_headers = Vec.with_capacity<h1.Header>(64u64)
+    let next_sweep_ms = std.sys.Clock.now() / 1_000_000u64 + 1000u64
+
+    while true {
+        events.clear()
+        let _ = try {
+            std.sys.Poll.wait(mut poll, mut events, .Some(250_000_000u64))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        let now_ms = std.sys.Clock.now() / 1_000_000u64
+
+        for ei in 0u64..events.len() {
+            let ev = events[ei]
+            if ev.token.raw == TOKEN_LISTENER {
+                while true {
+                    let lf = std.os.from_raw(raw_listener)
+                    let c_opt: Option<std.os.Fd> = try {
+                        .Some(std.sys.Net.accept_nonblocking(lf)?)
+                    } catch {
+                        std.sys.IoError { .. } => .None
+                    }
+                    let _ = std.os.into_raw(move lf)
+                    let .Some(cfd) = move c_opt else { break }
+                    let free_idx: Option<u64> = for si in 0u64..MAX_CLIENTS {
+                        if !slots[si].alive { break .Some(si) }
+                    } else {
+                        .None
+                    }
+                    match free_idx {
+                        .Some(si) => {
+                            let c_raw = std.os.into_raw(move cfd)
+                            let watched = try {
+                                std.sys.Poll.register(mut poll, c_raw, std.sys.Token { raw: TOKEN_CLIENT_BASE + si }, std.sys.Interest.of(.Readable))?
+                                true
+                            } catch {
+                                std.sys.IoError { .. } => false
+                            }
+                            if watched {
+                                slots[si].alive = true
+                                slots[si].raw_fd = c_raw
+                                slots[si].rx.clear()
+                                slots[si].last_active_ms = now_ms
+                            } else {
+                                std.sys.Net.close_quiet(std.os.from_raw(c_raw))
+                            }
+                        }
+                        .None => {
+                            std.sys.Net.close_quiet(move cfd)
+                        }
+                    }
+                }
+            } else if ev.token.raw >= TOKEN_CLIENT_BASE {
+                let si = ev.token.raw - TOKEN_CLIENT_BASE
+                if si >= MAX_CLIENTS || !slots[si].alive { continue }
+                let rfd = slots[si].raw_fd
+                let dead = false
+                if ev.readable {
+                    let f = std.os.from_raw(rfd)
+                    while slots[si].rx.len() < MAX_REQ_BODY + 32768u64 {
+                        let got: Option<u64> = try {
+                            .Some(std.sys.Net.recv_upto(f, mut slots[si].rx, 16384u64)?)
+                        } catch {
+                            std.sys.IoError { kind, .. } => {
+                                if kind == .WouldBlock { break }
+                                dead = true
+                                break
+                            }
+                        }
+                        if got is .Some(n) {
+                            if n == 0u64 { dead = true; break }
+                            slots[si].last_active_ms = now_ms
+                        }
+                    }
+                    let _ = std.os.into_raw(move f)
+                }
+
+                // Serve all complete pipelined/keep-alive requests buffered in `slots[si].rx`
+                let close_after = false
+                while !close_after {
+                    let st = try_serve_one(rfd, mut slots[si].rx, h1_limits, mut scratch_headers, mut rt, bk_store)
+                    if st == 0u8 { break }
+                    else if st == 1u8 { slots[si].last_active_ms = now_ms }
+                    else { close_after = true }
+                }
+
+                if close_after || dead || ev.hangup || ev.error {
+                    close_slot(mut slots, mut poll, si)
+                }
+            }
+        }
+
+        if now_ms >= next_sweep_ms {
+            for si in 0u64..MAX_CLIENTS {
+                if slots[si].alive && now_ms >= slots[si].last_active_ms + IDLE_TIMEOUT_MS {
+                    close_slot(mut slots, mut poll, si)
+                }
+            }
+            next_sweep_ms = now_ms + 1000u64
+        }
+    }
+
+    for si in 0u64..MAX_CLIENTS { close_slot(mut slots, mut poll, si) }
+    let _ = try { std.sys.Poll.close(mut poll)?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Net.close_quiet(std.os.from_raw(raw_listener))
+    let _ = std.sync.Mutex.into_inner(move bk_store)
+    daemon.DirectRuntime.close(move rt)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, hv.Sys } {
+        let args = std.os.args()
+        let config_path = "config/workers.toml"
+        let bind = ""
+        let port_opt: Option<u16> = .None
+
+        let i: u64 = 0u64
+        while i < args.len() {
+            let a = args[i]
+            if (a == "--config" || a == "-c") && i + 1u64 < args.len() {
+                config_path = args[i + 1u64].clone()
+                i = i + 2u64
+            } else if (a == "--bind" || a == "-b") && i + 1u64 < args.len() {
+                bind = args[i + 1u64].clone()
+                i = i + 2u64
+            } else if (a == "--port" || a == "-p") && i + 1u64 < args.len() {
+                port_opt = parse_u16_arg(args[i + 1u64])
+                i = i + 2u64
+            } else if a == "--help" || a == "-h" {
+                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Cloudflare Workers Host\nUsage: bloodmist [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080]\n"
+                let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))?; true } catch { std.sys.IoError { .. } => false }
+                return 0u8
+            } else {
+                i = i + 1u64
+            }
+        }
+
+        run_direct(config_path, bind, port_opt)
+    }
+}

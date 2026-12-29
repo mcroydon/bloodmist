@@ -1,23 +1,24 @@
 # bloodmist
 
-**Aerosolized edge compute in 100% pure Blood** — a self-hosted, Cloudflare Workers-style mini-stack uniting four Blood projects with **zero Docker, zero guest Linux kernel, zero Node, and zero user-written JavaScript**:
+**Aerosolized edge compute in 100% pure Blood** — a self-hosted, Cloudflare Workers-style mini-stack uniting four Blood projects with **zero Docker, zero guest Linux kernel, zero Node, and zero user-written JavaScript**.
+
+Supports **two deployment modes**:
+1. **Direct Blood-to-Blood Single Binary (`./target/bloodmist`, ~670 KB — ZERO inter-tier sockets!):** Embeds `bloodbal` (`pkg/h1`), `petard` (`DirectRuntime` HVF/KVM), and `bloodkey` (`pkg/store`) directly in one process over a non-blocking `std.sys.Poll` Keep-Alive reactor (`140 µs/req` / `7,128 req/s` native microVM, `961 µs/req` / `1,041 req/s` Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!).
+2. **Multi-Process Distributed Topology (`./scripts/up.sh`):** Full `bloodbal` → Unix domain socket → `petard --workers 4` multi-process HVF/KVM pool → standalone `bloodkey` server for multi-core / multi-node scaling.
 
 ```text
-Browser / curl
-  │  HTTP/1.1 (+ keep-alive, CVE-hardened parsing)
+Direct Blood-to-Blood Mode (target/bloodmist — 1 binary, 0 Unix/TCP intermediaries):
+Browser / curl (HTTP/1.1 Keep-Alive)
   ▼
-bloodbal (127.0.0.1:8080)
-  │  Unix domain socket (/tmp/bloodmist-petard.sock)
-  ▼
-petard daemon (--workers 4 hardware microVM pool: Apple Silicon HVF / Linux KVM)
-  ├── /             -> edge_router.wasm  (blood-web zero-import Cloudflare Worker + SSR/WASM static site)
-  ├── /api/counter  -> api_counter.wasm  (Blood-to-Wasm JSON API backed by bloodkey KV)
-  ├── /go/*         -> shortener.wasm    (Blood-to-Wasm URL shortener: 201 Created -> 302 Found)
-  ├── /api/lua      -> hello.lua         (Lua microVM with isolated bloodkey KV namespace)
-  └── /api/sha256   -> sha256.bin        (Bare-metal native C microVM, ~30 µs warm snapshot)
-  │  RESP2 over TCP (per-app `petard:<app>:` namespace isolation)
-  ▼
-bloodkey (127.0.0.1:6379)
+bloodmist (std.sys.Poll non-blocking reactor)
+  ├── Ingress:  bloodbal/pkg/h1  (zero-alloc, CVE-hardened RFC 9112/9110 parser)
+  ├── Compute:  petard DirectRuntime (Apple Silicon HVF / Linux KVM microVM snapshot)
+  │               ├── /             -> edge_router.wasm  (blood-web Worker + SSR/WASM site)
+  │               ├── /api/counter  -> api_counter.wasm  (Blood-to-Wasm JSON API)
+  │               ├── /go/*         -> shortener.wasm    (Blood-to-Wasm 201 -> 302)
+  │               ├── /api/lua      -> hello.lua         (Lua microVM, isolated KV)
+  │               └── /api/sha256   -> sha256.bin        (Bare-metal native C microVM)
+  └── State:    bloodkey/pkg/store (in-process Valkey store, petard:<app>: isolation)
 ```
 
 ## Components
@@ -34,10 +35,13 @@ bloodkey (127.0.0.1:6379)
 Ensure sibling repos (`bloodbal`, `petard`, `bloodkey`) are built next to `bloodmist` (or set `BLOODBAL_BIN`, `PETARD_BIN`, `BLOODKEY_BIN`):
 
 ```sh
-# 1. Build all Blood-to-Wasm workers, the blood-web wasm32 island, and the SSR static site
+# 1. Build all Blood-to-Wasm workers, the blood-web wasm32 island, the SSR site, and target/bloodmist
 ./scripts/build.sh
 
-# 2. Boot the entire 4-layer stack on http://127.0.0.1:8080
+# 2a. Run the Direct Blood-to-Blood single binary (zero Unix/TCP sockets!) on http://127.0.0.1:8080
+./target/bloodmist --config config/workers.toml --port 8080
+
+# 2b. Or run the multi-process 4-worker topology (bloodbal -> unix -> petard --workers 4 -> bloodkey)
 ./scripts/up.sh
 ```
 
@@ -75,6 +79,10 @@ curl http://127.0.0.1:8080/v1/metrics
 ## End-to-End Verification
 
 ```sh
+# Direct Blood-to-Blood single-binary probe + Keep-Alive benchmark (14 probes)
+python3 tools/direct_probe.py
+
+# Multi-process 4-worker topology probe (bloodbal -> unix -> petard -> bloodkey, 12 probes)
 python3 tools/e2e_probe.py
 ```
 

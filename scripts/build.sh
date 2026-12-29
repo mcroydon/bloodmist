@@ -41,5 +41,11 @@ echo "==> Building blood-web SSR + static site -> target/dist/..."
 "$BLOOD_BIN" build bloodmist_site.main -o target/site-builder
 ./target/site-builder target/dist
 
+echo "==> Building single-binary Direct Blood-to-Blood host -> target/bloodmist..."
+"$BLOOD_BIN" build bloodmist.main --opt 3 --lto thin -o target/bloodmist
+if [ "$(uname -s)" = "Darwin" ]; then
+    codesign --sign - --entitlements scripts/entitlements.plist --force target/bloodmist
+fi
+
 echo "==> Built artifacts:"
-ls -lh target/*.wasm
+ls -lh target/bloodmist target/*.wasm
