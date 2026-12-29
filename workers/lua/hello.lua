@@ -23,6 +23,7 @@ local ua = req_header("user-agent") or "unknown"
 resp_status(200)
 resp_header("Content-Type", "application/json; charset=utf-8")
 resp_header("Cache-Control", "no-store")
+resp_header("X-Content-Type-Options", "nosniff")
 resp_header("X-Bloodmist-Service", "lua_echo")
 
-write('{"service":"lua_echo","runtime":"lua-microvm","method":"' .. req_method() .. '","query":"' .. q .. '","echo":"' .. body .. '","calls":' .. tostring(calls) .. ',"kv_isolation":"' .. iso .. '","ua_len":' .. tostring(#ua) .. '}\n')
+write('{"service":"lua_echo","runtime":"lua-microvm","method":"' .. json_escape(req_method()) .. '","query":"' .. json_escape(q) .. '","echo":"' .. json_escape(body) .. '","calls":' .. tostring(calls) .. ',"kv_isolation":"' .. iso .. '","ua_len":' .. tostring(#ua) .. '}\n')

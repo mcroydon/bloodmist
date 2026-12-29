@@ -3,17 +3,17 @@ Lock {
     LockedDep {
       name: "abi"
       url: "https://github.com/mcroydon/petard.git"
-      version: "0.3.0"
-      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
-      hash: "blake3:737e881b711c6038d8e15f6bb88f7034812b92847328b6d6c60bd7c2d6af9d89"
+      version: "0.3.1"
+      commit: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+      hash: "blake3:fa40bb601153bb0f7f54be8ecaee9f6840f2561d4bd3517af8105f51e9ff3307"
       path: "pkg/abi"
     }
     LockedDep {
       name: "daemon"
       url: "https://github.com/mcroydon/petard.git"
-      version: "0.3.0"
-      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
-      hash: "blake3:ff8a80631e155aa1e7642204c0b7004b74a734d5310e1abb333722c3a7364601"
+      version: "0.3.1"
+      commit: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+      hash: "blake3:3b49bc4adaccd8d629758fc185c4f666a366e9d7bb78443b2dc865162ba02caf"
       path: "pkg/daemon"
       deps: ["abi", "hv", "kvclient", "loader", "petard", "policy", "snapshot"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
@@ -30,9 +30,9 @@ Lock {
     LockedDep {
       name: "hv"
       url: "https://github.com/mcroydon/petard.git"
-      version: "0.3.0"
-      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
-      hash: "blake3:5958573692928ab14eef1d124fa13c158fadbe45b0e08e6bca026b09c534976e"
+      version: "0.3.1"
+      commit: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+      hash: "blake3:91bd00e402f17e4fcad783f5ba09bb654ff99d97426033c71124c6bbed4c533d"
       path: "pkg/hv"
       deps: ["abi"]
       allow_ffi: true
@@ -40,27 +40,27 @@ Lock {
     LockedDep {
       name: "kvclient"
       url: "https://github.com/mcroydon/petard.git"
-      version: "0.3.0"
-      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
-      hash: "blake3:5af9b6d96da5e053b8a60b5fa383c435c56f8ad705ea7b76eef9c07aa48ab4aa"
+      version: "0.3.1"
+      commit: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+      hash: "blake3:96249a01d5373e7c60923c76bca5ca10c67744a806f6690de5edf8fc0388cc52"
       path: "pkg/kvclient"
       caps: [.Net]
     }
     LockedDep {
       name: "loader"
       url: "https://github.com/mcroydon/petard.git"
-      version: "0.3.0"
-      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
-      hash: "blake3:4925442b4247513ed05606531e15355d7fd8aa9bbdc61bbf068bce33452a9925"
+      version: "0.3.1"
+      commit: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+      hash: "blake3:b08204ca2cb4dabbccab47425062a524fdd9d3c17c43ced0b556563fc62b58ec"
       path: "pkg/loader"
       deps: ["abi"]
     }
     LockedDep {
       name: "petard"
       url: "https://github.com/mcroydon/petard.git"
-      version: "0.3.0"
-      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
-      hash: "blake3:6ecf6944e055de6c1aad1472b051bb625feccc680af52a65e404bf04591bc929"
+      version: "0.3.1"
+      commit: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+      hash: "blake3:957922040d6549f9a868d6c5f8a9bd2602cbff42022c4a852c187223c76d24fb"
       path: "pkg/petard"
       deps: ["abi", "hv", "kvclient", "loader", "policy", "snapshot"]
       caps: [.Clock, .Net, .Random]
@@ -69,18 +69,18 @@ Lock {
     LockedDep {
       name: "policy"
       url: "https://github.com/mcroydon/petard.git"
-      version: "0.3.0"
-      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
-      hash: "blake3:6f7f70505bd991bac3c79d3f53e7a6b4824558b307bf3b6cb48786c445bea820"
+      version: "0.3.1"
+      commit: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+      hash: "blake3:f827ed6e07730309e2deb942f831d33b9f08e34edd3c54e084e13bb86fe7acd3"
       path: "pkg/policy"
       deps: ["abi"]
     }
     LockedDep {
       name: "snapshot"
       url: "https://github.com/mcroydon/petard.git"
-      version: "0.3.0"
-      commit: "500ce5e073f8e7a9c4e58485eba9b4d2b9e7d6a9"
-      hash: "blake3:7cf8a4ba1d06e5e3ed9a5902abb611d2a473f476cfc830fbf4dca55a8e44a36b"
+      version: "0.3.1"
+      commit: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+      hash: "blake3:57203dfd89ae0ee62a563376d097d6a74df935c8476e8debd38a4845e6ec7497"
       path: "pkg/snapshot"
       deps: ["abi", "hv"]
       allow_ffi: true

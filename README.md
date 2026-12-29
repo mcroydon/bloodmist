@@ -2,9 +2,11 @@
 
 **Aerosolized edge compute in 100% pure Blood** — a self-hosted, Cloudflare Workers-style mini-stack uniting four Blood projects with **zero Docker, zero guest Linux kernel, zero Node, and zero user-written JavaScript**.
 
+![Bloodmist Live Edge Console](docs/screenshot.png)
+
 Supports **two deployment modes**:
-1. **Direct Blood-to-Blood Single Binary (`./target/bloodmist`, ~670 KB — ZERO inter-tier sockets!):** Embeds `bloodbal` (`pkg/h1`), `petard` (`DirectRuntime` HVF/KVM), and `bloodkey` (`pkg/store`) directly in one process over a non-blocking `std.sys.Poll` Keep-Alive reactor (`140 µs/req` / `7,128 req/s` native microVM, `961 µs/req` / `1,041 req/s` Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!).
-2. **Multi-Process Distributed Topology (`./scripts/up.sh`):** Full `bloodbal` → Unix domain socket → `petard --workers 4` multi-process HVF/KVM pool → standalone `bloodkey` server for multi-core / multi-node scaling.
+1. **Direct Blood-to-Blood Single Binary (`./target/bloodmist`, ~684 KB — ZERO inter-tier sockets!):** Embeds `bloodbal` (`pkg/h1`), `petard` (`v0.3.1` `DirectRuntime` HVF/KVM), and `bloodkey` (`pkg/store`) directly in one process over a non-blocking `std.sys.Poll` Keep-Alive reactor with zero-copy `send_vectored2` (`writev`) and Slowloris header timeout protection (**`132 µs/req` / `7,593 req/s`** native microVM, **`351 µs/req` / `2,846 req/s`** Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!).
+2. **Multi-Process Distributed Topology (`./scripts/up.sh`):** Full `bloodbal` → Unix domain socket → `petard --workers 4` multi-process HVF/KVM pool → standalone `bloodkey` server (**48 concurrent mixed requests in `52.3 ms`** across 4 HVF workers) for multi-core / multi-node scaling.
 
 ```text
 Direct Blood-to-Blood Mode (target/bloodmist — 1 binary, 0 Unix/TCP intermediaries):
@@ -79,7 +81,7 @@ curl http://127.0.0.1:8080/v1/metrics
 ## End-to-End Verification
 
 ```sh
-# Direct Blood-to-Blood single-binary probe + Keep-Alive benchmark (14 probes)
+# Direct Blood-to-Blood single-binary probe, security checks + Keep-Alive benchmark (19 probes)
 python3 tools/direct_probe.py
 
 # Multi-process 4-worker topology probe (bloodbal -> unix -> petard -> bloodkey, 12 probes)
@@ -88,7 +90,7 @@ python3 tools/e2e_probe.py
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) — including **v0.2.0 direct Blood-to-Blood embedding** (collapsing `bloodbal`, `petard`, and `bloodkey` into a single binary with zero Unix/TCP socket intermediaries, plus `mmap` shared-memory IPC for multi-process HVF workers on macOS).
+See [ROADMAP.md](ROADMAP.md) — covering shipped **v0.2.1** (Direct Blood-to-Blood single binary, `petard v0.3.1` 21× Wasm microVM speedup, zero-copy `writev` reactor, and full security hardening) and upcoming **v0.3.0** (`bloodmist dev`, hot-swap deploys, OpenTelemetry, and TLS).
 
 ## License
 

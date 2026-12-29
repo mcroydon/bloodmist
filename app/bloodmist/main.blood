@@ -10,10 +10,12 @@
 ///     -> bloodkey `store.Store` (in-process Valkey data store with `petard:<app>:` isolation)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.2.0"
+priv const BLOODMIST_VERSION: str = "0.2.1"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
+priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
 priv const IDLE_TIMEOUT_MS: u64 = 30_000u64
+priv const MAX_WRITE_RETRIES: u32 = 200u32
 priv const TOKEN_LISTENER: u64 = 1u64
 priv const TOKEN_CLIENT_BASE: u64 = 100u64
 
@@ -53,46 +55,56 @@ priv fn close_slot(mut slots: Vec<ClientSlot>, mut poll: std.sys.Poller, idx: u6
     }
 }
 
-priv fn send_all_raw(raw_fd: i32, data: [u8]) -> bool needs { std.sys.Net } {
-    if data.len() == 0u64 { return true }
-    let buf = std.bytes.Bytes.with_capacity(data.len())
-    buf.push_bytes(data)
+priv fn send_vectored_bounded(raw_fd: i32, head: [u8], body: [u8]) -> bool needs { std.sys.Net, std.sys.Clock } {
     let f = std.os.from_raw(raw_fd)
-    let off: u64 = 0u64
+    let h_off: u64 = 0u64
+    let b_off: u64 = 0u64
+    let retries: u32 = 0u32
     let ok = true
-    while off < buf.len() {
+    while h_off < head.len() || b_off < body.len() {
         let sent = try {
-            std.sys.Net.send_from(f, buf, off)?
+            std.sys.Net.send_vectored2(f, head[h_off..head.len()], body[b_off..body.len()])?
         } catch {
             std.sys.IoError { kind, .. } => {
-                if kind == .WouldBlock { continue }
+                if kind == .WouldBlock && retries < MAX_WRITE_RETRIES {
+                    retries = retries + 1u32
+                    std.sys.Clock.sleep(std.time.millis(1i64))
+                    continue
+                }
                 ok = false
                 break
             }
         }
         if sent == 0u64 { ok = false; break }
-        off = off + sent
+        retries = 0u32
+        let h_rem = head.len() - h_off
+        if sent <= h_rem {
+            h_off = h_off + sent
+        } else {
+            h_off = head.len()
+            b_off = b_off + (sent - h_rem)
+        }
     }
     let _ = std.os.into_raw(move f)
     ok
 }
 
-priv fn send_direct_resp(raw_fd: i32, resp: daemon.DirectResponse, keep_alive: bool) -> bool needs { std.sys.Net } {
+priv fn send_direct_resp(raw_fd: i32, resp: daemon.DirectResponse, keep_alive: bool) -> bool needs { std.sys.Net, std.sys.Clock } {
     let conn_hdr = if keep_alive { "keep-alive" } else { "close" }
     let head = "HTTP/1.1 ${resp.status_line}\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.content_length}\r\nConnection: ${conn_hdr}\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\nVia: 1.1 bloodmist\r\n${resp.extra_headers}\r\n"
     let hb = std.bytes.of_str(head)
-    if !send_all_raw(raw_fd, hb) { return false }
-    if !resp.is_head && resp.body.len() > 0u64 {
-        return send_all_raw(raw_fd, resp.body)
+    let empty_body: [u8; 0] = []
+    if resp.is_head || resp.body.len() == 0u64 {
+        send_vectored_bounded(raw_fd, hb, empty_body)
+    } else {
+        send_vectored_bounded(raw_fd, hb, resp.body)
     }
-    true
 }
 
-priv fn send_simple_err(raw_fd: i32, status: str, body: str) needs { std.sys.Net } {
+priv fn send_simple_err(raw_fd: i32, status: str, body: str) needs { std.sys.Net, std.sys.Clock } {
     let bb = std.bytes.of_str(body)
-    let head = "HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${bb.len()}\r\nConnection: close\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
-    let _ = send_all_raw(raw_fd, std.bytes.of_str(head))
-    let _ = send_all_raw(raw_fd, bb)
+    let head = "HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${bb.len()}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
+    let _ = send_vectored_bounded(raw_fd, std.bytes.of_str(head), bb)
 }
 
 priv fn headers_to_block(buf: [u8], headers: [h1.Header]) -> str {
@@ -457,8 +469,11 @@ priv fn run_direct(config_path: str, bind_override: str, port_override: Option<u
 
         if now_ms >= next_sweep_ms {
             for si in 0u64..MAX_CLIENTS {
-                if slots[si].alive && now_ms >= slots[si].last_active_ms + IDLE_TIMEOUT_MS {
-                    close_slot(mut slots, mut poll, si)
+                if slots[si].alive {
+                    let limit_ms = if slots[si].rx.len() > 0u64 { HEADER_TIMEOUT_MS } else { IDLE_TIMEOUT_MS }
+                    if now_ms >= slots[si].last_active_ms + limit_ms {
+                        close_slot(mut slots, mut poll, si)
+                    }
                 }
             }
             next_sweep_ms = now_ms + 1000u64

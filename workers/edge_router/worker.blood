@@ -21,12 +21,46 @@ priv fn security_headers() -> Vec<web.Header> {
     hs
 }
 
+priv fn is_host_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z')
+        || (c >= '0' && c <= '9')
+        || c == '.'
+        || c == '-'
+        || c == '_'
+        || c == ':'
+        || c == '['
+        || c == ']'
+}
+
+priv fn sanitize_host(raw: str) -> str {
+    if raw.is_empty() || raw.len() > 253u64 { return "localhost" }
+    for i in 0u64..raw.len() {
+        if !is_host_char(raw.byte(i)) { return "localhost" }
+    }
+    raw.clone()
+}
+
+priv fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_byte(92u8); out.push_byte(34u8) }
+        else if c == 92u8 { out.push_byte(92u8); out.push_byte(92u8) }
+        else if c == 10u8 { out.push_byte(92u8); out.push_byte(110u8) }
+        else if c == 13u8 { out.push_byte(92u8); out.push_byte(114u8) }
+        else if c == 9u8 { out.push_byte(92u8); out.push_byte(116u8) }
+        else if c >= 32u8 && c < 127u8 { out.push_byte(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 priv fn infer_origin(req: web.WorkerReq) -> str {
     let proto = match req.header("x-forwarded-proto") {
         .Some(p) if p == "https" => "https"
         _ => "http"
     }
-    let host = if !req.host.is_empty() { req.host.clone() } else { "localhost" }
+    let host = sanitize_host(req.host)
     "${proto}://${host}"
 }
 
@@ -173,10 +207,15 @@ pub fn handle(req: web.WorkerReq) -> web.WorkerAction {
 
     if req.path == "/edge/ping" {
         let origin = infer_origin(req)
-        let body = "{\"ok\":true,\"platform\":\"bloodmist\",\"worker\":\"edge_router\",\"protocol\":\"blood-web\",\"origin\":\"${origin}\",\"method\":\"${req.method}\",\"host\":\"${req.host}\",\"path\":\"${req.path}\",\"query\":\"${req.query}\"}\n"
+        let shost = json_escape(sanitize_host(req.host))
+        let smethod = json_escape(req.method)
+        let spath = json_escape(req.path)
+        let squery = json_escape(req.query)
+        let body = "{\"ok\":true,\"platform\":\"bloodmist\",\"worker\":\"edge_router\",\"protocol\":\"blood-web\",\"origin\":\"${origin}\",\"method\":\"${smethod}\",\"host\":\"${shost}\",\"path\":\"${spath}\",\"query\":\"${squery}\"}\n"
         let hs: Vec<web.Header> = []
         hs.push(web.Header.new("Content-Type", "application/json; charset=utf-8"))
         hs.push(web.Header.new("Cache-Control", "no-store"))
+        hs.push(web.Header.new("X-Content-Type-Options", "nosniff"))
         hs.push(web.Header.new("X-Bloodmist-Edge", "blood-web-wasm"))
         return web.WorkerAction.Reply { status: 200u16, headers: move hs, body }
     }

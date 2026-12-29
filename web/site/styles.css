@@ -88,7 +88,7 @@ a:hover { text-decoration: underline; }
 .console__output {
   margin: 0; padding: 14px; background: var(--bg); border: 1px solid var(--border);
   border-radius: 8px; overflow-x: auto; font-family: var(--mono); font-size: 0.84rem;
-  color: var(--text);
+  color: var(--text); white-space: pre-wrap; word-break: break-word;
 }
 
 .grid {

@@ -149,6 +149,17 @@ pub fn handle() {
         }
 
         let slug = p_buf[4u64..clean_len]
+        let slug_ok = slug.len() > 0u64 && slug.len() <= 32u64 && (for si in 0u64..slug.len() {
+            if !is_slug_char(slug[si]) { break false }
+        } else {
+            true
+        })
+        if !slug_ok {
+            let _ = Petard.set_status(400u32)
+            let _ = Petard.set_header(std.bytes.of_str("Content-Type"), std.bytes.of_str("application/json; charset=utf-8"))
+            let _ = Petard.write_out(std.bytes.of_str("{\"error\":\"invalid_slug\"}\n"))
+            return
+        }
         let dst = [0u8; 512]
         let got = Petard.kv_get(slug, mut dst)
         if got <= 0i32 {

@@ -156,7 +156,43 @@ def main():
                 f"stats={jkv}",
             )
 
-            # CVE-hardened bloodbal/h1 smuggling rejection check (CL + TE conflict -> 400!)
+            # Adversarial security regression checks
+            # 1. JSON injection via /edge/ping query string
+            st_j1, _, b_j1 = req(ka, "GET", '/edge/ping?a="},"pwned":true,"x":"')
+            jj1 = json.loads(b_j1)
+            check(
+                "sec:edge_ping_json_injection_blocked",
+                st_j1 == 200 and "pwned" not in jj1 and jj1.get("ok") is True,
+                f"keys={sorted(jj1.keys())}",
+            )
+
+            # 2. JSON injection via Lua worker body & query
+            st_j2, _, b_j2 = req(ka, "POST", '/api/lua?q=a"b', body=b'hi"},"pwned":true,"z":"')
+            jj2 = json.loads(b_j2)
+            check(
+                "sec:lua_json_injection_blocked",
+                st_j2 == 200 and "pwned" not in jj2 and jj2.get("kv_isolation") == "isolated",
+                f"echo={jj2.get('echo')!r}",
+            )
+
+            # 3. Invalid slug injection on /go/<slug>
+            st_j3, _, b_j3 = req(ka, "GET", '/go/bad"slug')
+            check(
+                "sec:shortener_invalid_slug_rejected",
+                st_j3 == 400 and json.loads(b_j3).get("error") == "invalid_slug",
+                f"status={st_j3}",
+            )
+
+            # 4. Static path traversal blocked
+            st_t1, _, _ = req(ka, "GET", "/../workspace.blood")
+            st_t2, _, _ = req(ka, "GET", "/%2e%2e/workspace.blood")
+            check(
+                "sec:static_path_traversal_blocked",
+                st_t1 in (400, 404) and st_t2 in (400, 404),
+                f"statuses=[{st_t1},{st_t2}]",
+            )
+
+            # 5. CVE-hardened bloodbal/h1 smuggling rejection check (CL + TE conflict -> 400!)
             with socket.create_connection(("127.0.0.1", port), timeout=2.0) as raw_s:
                 raw_s.sendall(
                     b"POST /api/sha256 HTTP/1.1\r\n"
@@ -167,9 +203,22 @@ def main():
                 )
                 raw_resp = raw_s.recv(1024)
             check(
-                "direct:bloodbal_h1_rejects_cl_te_smuggling",
+                "sec:bloodbal_h1_rejects_cl_te_smuggling",
                 b"400 Bad Request" in raw_resp,
                 f"resp={raw_resp.splitlines()[0] if raw_resp else b''}",
+            )
+
+            # 6. Hostile Host header rejected by bloodbal/h1 (RFC 9112)
+            with socket.create_connection(("127.0.0.1", port), timeout=2.0) as raw_s2:
+                raw_s2.sendall(
+                    b"GET / HTTP/1.1\r\n"
+                    b"Host: evil.com;rm -rf /\r\n\r\n"
+                )
+                raw_resp2 = raw_s2.recv(1024)
+            check(
+                "sec:hostile_host_header_rejected",
+                b"400 Bad Request" in raw_resp2,
+                f"resp={raw_resp2.splitlines()[0] if raw_resp2 else b''}",
             )
 
             # Microbenchmark 1: 200 warm Keep-Alive Native SHA-256 microVM calls (ZERO sockets between layers!)
