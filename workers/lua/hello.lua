@@ -26,4 +26,16 @@ resp_header("Cache-Control", "no-store")
 resp_header("X-Content-Type-Options", "nosniff")
 resp_header("X-Bloodmist-Service", "lua_echo")
 
-write('{"service":"lua_echo","runtime":"lua-microvm","method":"' .. json_escape(req_method()) .. '","query":"' .. json_escape(q) .. '","echo":"' .. json_escape(body) .. '","calls":' .. tostring(calls) .. ',"kv_isolation":"' .. iso .. '","ua_len":' .. tostring(#ua) .. '}\n')
+local extra = ""
+if q == "storage=1" then
+  r2_put("vm-bucket", "lua-obj.txt", body)
+  local r2_got = r2_get("vm-bucket", "lua-obj.txt") or ""
+  local sql_got = sql_query("vm_sql", "SELECT 1 + 41 AS answer") or ""
+  local sql_ok = "false"
+  if sql_got ~= "" then
+    sql_ok = "true"
+  end
+  extra = ',"r2_echo":"' .. json_escape(r2_got) .. '","sql_ok":' .. sql_ok
+end
+
+write('{"service":"lua_echo","runtime":"lua-microvm","method":"' .. json_escape(req_method()) .. '","query":"' .. json_escape(q) .. '","echo":"' .. json_escape(body) .. '","calls":' .. tostring(calls) .. ',"kv_isolation":"' .. iso .. '","ua_len":' .. tostring(#ua) .. extra .. '}\n')

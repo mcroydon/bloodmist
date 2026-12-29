@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.0"
+priv const BLOODMIST_VERSION: str = "0.5.1"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
@@ -515,7 +515,7 @@ priv fn try_serve_one(
     mut scratch_headers: Vec<h1.Header>
     mut rt: daemon.DirectRuntime
     bk_store: std.sync.Mutex<store.Store>
-    mut r2_store: engine.B4Store
+    r2_store: std.sync.Mutex<engine.B4Store>
     mut sql_store: rowstore.RowStore
     tls_stats: TlsStats
 ) -> u8 needs {
@@ -607,8 +607,34 @@ priv fn try_serve_one(
     let headers_block = headers_to_block(rv_head, scratch_headers, slot.is_tls)
     slot.rx.consume(total_consume)
 
-    // Built-in embedded TLS 1.3 telemetry endpoint
+    // Built-in Prometheus /metrics exposition unifying KV, R2, SQL, Petard microVMs, and TLS 1.3
     let (req_path, _) = daemon.split_target(raw_target)
+    if method == "GET" && req_path == "/metrics" {
+        let now_ms = store.now_wall_ms()
+        let (kv_keys, kv_hits, kv_misses) = bk_store.with { mut st =>
+            (st.dbsize(0u64, now_ms), st.keyspace_hits, st.keyspace_misses)
+        }
+        let r2_st = r2_store.with { r2 => r2.stats() }
+        let sql_st = sql_store.stats()
+        let tls_en = if tls_stats.enabled { 1u64 } else { 0u64 }
+        let prom = "# HELP bloodmist_vm_runs_total Total Petard hardware microVM executions.\n# TYPE bloodmist_vm_runs_total counter\nbloodmist_vm_runs_total ${rt.metrics.total_runs}\n# HELP bloodmist_kv_keys Current embedded bloodkey key count.\n# TYPE bloodmist_kv_keys gauge\nbloodmist_kv_keys ${kv_keys}\n# HELP bloodmist_kv_hits_total Embedded bloodkey hits.\n# TYPE bloodmist_kv_hits_total counter\nbloodmist_kv_hits_total ${kv_hits}\n# HELP bloodmist_kv_misses_total Embedded bloodkey misses.\n# TYPE bloodmist_kv_misses_total counter\nbloodmist_kv_misses_total ${kv_misses}\n# HELP bloodmist_r2_objects Current embedded b4 object count.\n# TYPE bloodmist_r2_objects gauge\nbloodmist_r2_objects ${r2_st.objects}\n# HELP bloodmist_r2_bytes Total embedded b4 stored bytes.\n# TYPE bloodmist_r2_bytes gauge\nbloodmist_r2_bytes ${r2_st.total_bytes}\n# HELP bloodmist_sql_databases Current embedded bloodrow SQLite databases.\n# TYPE bloodmist_sql_databases gauge\nbloodmist_sql_databases ${sql_st.databases}\n# HELP bloodmist_sql_queries_total Total embedded bloodrow SQL queries.\n# TYPE bloodmist_sql_queries_total counter\nbloodmist_sql_queries_total ${sql_st.queries_total}\n# HELP bloodmist_tls_enabled Whether native TLS 1.3 termination is active.\n# TYPE bloodmist_tls_enabled gauge\nbloodmist_tls_enabled ${tls_en}\n# HELP bloodmist_tls_handshakes_completed_total Completed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_completed_total counter\nbloodmist_tls_handshakes_completed_total ${tls_stats.handshakes_completed}\n# HELP bloodmist_tls_handshakes_failed_total Failed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_failed_total counter\nbloodmist_tls_handshakes_failed_total ${tls_stats.handshakes_failed}\n"
+        let pb = std.bytes.of_str(prom)
+        let bv = Vec.with_capacity<u8>(pb.len())
+        for i in 0u64..pb.len() { bv.push(pb[i]) }
+        let resp = daemon.DirectResponse {
+            status_code: 200u32
+            status_line: "200 OK"
+            content_type: "text/plain; version=0.0.4; charset=utf-8"
+            extra_headers: "X-Bloodmist-Mode: direct\r\n"
+            body: move bv
+            content_length: pb.len()
+            is_head: false
+        }
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+
+    // Built-in embedded TLS 1.3 telemetry endpoint
     if method == "GET" && req_path == "/v1/tls/stats" {
         let en = if tls_stats.enabled { "true" } else { "false" }
         let j = "{\"backend\":\"blood-pkg-tls\",\"mode\":\"direct\",\"tls_enabled\":${en},\"tls_version\":\"1.3\",\"tls_handshakes_completed\":${tls_stats.handshakes_completed},\"tls_handshakes_failed\":${tls_stats.handshakes_failed}}\n"
@@ -641,13 +667,13 @@ priv fn try_serve_one(
 
     // Built-in embedded `b4` R2 Object Store telemetry & zero-socket CRUD endpoints
     if method == "GET" && req_path == "/v1/r2/stats" {
-        let st = r2_store.stats()
+        let st = r2_store.with { r2 => r2.stats() }
         let j = "{\"backend\":\"b4-embedded\",\"mode\":\"direct\",\"buckets\":${st.buckets},\"objects\":${st.objects},\"total_bytes\":${st.total_bytes},\"rs_repairs_total\":${st.rs_repairs_total}}\n"
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if req_path == "/r2" || req_path.starts_with("/r2/") {
-        let resp = handle_embedded_r2(mut r2_store, method, req_path, body)
+        let resp = r2_store.with { mut r2 => handle_embedded_r2(mut r2, method, req_path, body) }
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -674,7 +700,7 @@ priv fn try_serve_one(
         headers_block: headers_block
         body: move body
     }
-    let dresp = rt.dispatch(
+    let dresp = rt.dispatch_with_storage(
         dreq,
         { k, max_cap =>
             let now_ms = store.now_wall_ms()
@@ -700,6 +726,59 @@ priv fn try_serve_one(
                     .Ok { .. } => true
                     _ => false
                 }
+            }
+        },
+        { bucket, key, max_cap =>
+            r2_store.with { mut r2 =>
+                let gr: Result<engine.GetResult, engine.Error> = try {
+                    .Ok(r2.get_object(bucket, key, "")?)
+                } catch { e => .Err(e) }
+                match gr {
+                    .Ok(got) => {
+                        let lim = if got.data.len() < max_cap { got.data.len() } else { max_cap }
+                        let out = Vec.with_capacity<u8>(lim)
+                        for i in 0u64..lim { out.push(got.data[i]) }
+                        .Some(move out)
+                    }
+                    .Err(_) => .None
+                }
+            }
+        },
+        { bucket, key, val =>
+            r2_store.with { mut r2 =>
+                let cr: Result<bool, engine.Error> = try { r2.create_bucket(bucket.clone())?; .Ok(true) } catch { e => .Err(e) }
+                let _ = cr
+                let pr: Result<engine.PutResult, engine.Error> = try {
+                    .Ok(r2.put_object(bucket, key, val, engine.PutOptions.default())?)
+                } catch { e => .Err(e) }
+                pr is .Ok(_)
+            }
+        },
+        { bucket, key =>
+            r2_store.with { mut r2 =>
+                let dr: Result<bool, engine.Error> = try {
+                    let _ = r2.delete_object(bucket, key, "")?
+                    .Ok(true)
+                } catch { e => .Err(e) }
+                dr is .Ok(_)
+            }
+        },
+        { db, sql_s, max_cap =>
+            let cd: Result<rowstore.DbInfo, rowstore.Error> = try { .Ok(sql_store.create_db(db.clone())?) } catch { e => .Err(e) }
+            let _ = cd
+            let qreq = rowproto.QueryRequest { sql: sql_s.clone(), params: [], bookmark: "" }
+            let qr: Result<rowproto.QueryResult, rowstore.Error> = try {
+                .Ok(sql_store.query(db, qreq)?)
+            } catch { e => .Err(e) }
+            match qr {
+                .Ok(res) => {
+                    let jb = std.bytes.of_str(rowproto.encode_query_result_json(res))
+                    let lim = if jb.len() < max_cap { jb.len() } else { max_cap }
+                    let out = Vec.with_capacity<u8>(lim)
+                    for i in 0u64..lim { out.push(jb[i]) }
+                    .Some(move out)
+                }
+                .Err(_) => .None
             }
         },
     )
@@ -826,7 +905,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
 
     // 3. Embedded `bloodkey` Valkey Store + `b4` R2 Object Store + `bloodrow` SQLite Store (zero sockets!)
     let bk_store = std.sync.Mutex.new(store.Store.new(16u32))
-    let r2_store = engine.B4Store.open(chunk.Config { data_dir: r2_dir.clone(), data_shards: 1u32, parity_shards: 0u32, storage_nodes: [] }, [])
+    let r2_store = std.sync.Mutex.new(engine.B4Store.open(chunk.Config { data_dir: r2_dir.clone(), data_shards: 1u32, parity_shards: 0u32, storage_nodes: [] }, []))
     let sql_store = rowstore.RowStore.open(rowstore.Config.local(sql_dir))
     let tls_stats = TlsStats { enabled: tls_enabled, handshakes_completed: 0u64, handshakes_failed: 0u64 }
 
@@ -999,7 +1078,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                 let close_after = slots[si].close_after_flush
                 if !dead && !slots[si].tls_handshaking {
                     while !close_after {
-                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, mut r2_store, mut sql_store, tls_stats)
+                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, r2_store, mut sql_store, tls_stats)
                         if st == 0u8 { break }
                         else if st == 1u8 { slots[si].last_active_ms = now_ms }
                         else { close_after = true }
@@ -1045,6 +1124,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     let _ = try { std.sys.Poll.close(mut poll)?; true } catch { std.sys.IoError { .. } => false }
     std.sys.Net.close_quiet(std.os.from_raw(raw_listener))
     let _ = std.sync.Mutex.into_inner(move bk_store)
+    let _ = std.sync.Mutex.into_inner(move r2_store)
     rowstore.RowStore.close(move sql_store)
     daemon.DirectRuntime.close(move rt)
     0u8

@@ -8,7 +8,7 @@
 ///   - `bloodrow` (`pkg/engine` -> `rowstore`): in-process pure-Blood SQLite 3 database engine (zero sockets!)
 Package {
     name: "bloodmist"
-    version: "0.5.0"
+    version: "0.5.1"
     src: "."
     entry: "bloodmist.main"
     deps: [
@@ -39,7 +39,7 @@ Package {
             name: "abi"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "6a287f96309ba4e4469388697bc50c366f41360c"
+                rev: "0def65c3ece0f1c5ade93a8053f69169661c830b"
                 path: "pkg/abi"
             }
         }
@@ -47,7 +47,7 @@ Package {
             name: "hv"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "6a287f96309ba4e4469388697bc50c366f41360c"
+                rev: "0def65c3ece0f1c5ade93a8053f69169661c830b"
                 path: "pkg/hv"
             }
             allow_ffi: true
@@ -56,7 +56,7 @@ Package {
             name: "daemon"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "6a287f96309ba4e4469388697bc50c366f41360c"
+                rev: "0def65c3ece0f1c5ade93a8053f69169661c830b"
                 path: "pkg/daemon"
             }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, Check, Lint & Wasm Workers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Clang and LLD on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Install LLVM on macOS for wasm32 linking
+        if: runner.os == 'macOS'
+        run: brew install llvm lld
+
+      - name: Setup Blood toolchain (pinned to workspace.blood)
+        uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+
+      - name: Verify toolchain version
+        run: blood --version
+
+      - name: Fetch locked dependencies
+        run: blood pkg fetch
+
+      - name: Typecheck workspace
+        run: blood check --all-errors
+
+      - name: Lint workspace (0 findings)
+        run: |
+          out=$(blood lint 2>&1 | grep -E '^(app|web|workers)/' || true)
+          if [ -n "$out" ]; then
+            echo "$out"
+            exit 1
+          fi
+
+      - name: Build all wasm32 workers, island, site, and native bloodmist binary
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            export PATH="/opt/homebrew/opt/lld/bin:/opt/homebrew/opt/llvm/bin:$PATH"
+          fi
+          ./scripts/build.sh
+
+      - name: Smoke test bloodmist CLI and TLS flag validation
+        run: |
+          ./target/bloodmist --help | grep -q "tls-cert"
+          set +e
+          ./target/bloodmist --tls-cert /nonexistent.pem
+          rc=$?
+          set -e
+          test "$rc" -eq 2

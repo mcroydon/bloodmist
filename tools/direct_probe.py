@@ -214,6 +214,28 @@ def main():
                 f"stats={jss} c_sqlite3_rows={c_rows}",
             )
 
+            # Direct in-VM Lua -> b4 R2 & bloodrow SQL host hypercalls (zero sockets!)
+            st_vmst, _, b_vmst = req(ka, "POST", "/api/lua?storage=1", body=b"vm-r2-sql-direct")
+            jvmst = json.loads(b_vmst)
+            check(
+                "direct:worker_in_vm_r2_and_sql_bindings",
+                st_vmst == 200 and jvmst.get("r2_echo") == "vm-r2-sql-direct" and jvmst.get("sql_ok") is True,
+                f"json={jvmst}",
+            )
+
+            # Prometheus /metrics endpoint
+            st_pm, h_pm, b_pm = req(ka, "GET", "/metrics")
+            prom_txt = b_pm.decode("utf-8", errors="replace")
+            check(
+                "direct:prometheus_metrics_exposition",
+                st_pm == 200
+                and "bloodmist_vm_runs_total" in prom_txt
+                and "bloodmist_r2_objects" in prom_txt
+                and "bloodmist_sql_queries_total" in prom_txt
+                and "bloodmist_tls_enabled" in prom_txt,
+                f"bytes={len(b_pm)} ct={h_pm.get('content-type')}",
+            )
+
             # Adversarial security regression checks
             # 1. JSON injection via /edge/ping query string
             st_j1, _, b_j1 = req(ka, "GET", '/edge/ping?a="},"pwned":true,"x":"')

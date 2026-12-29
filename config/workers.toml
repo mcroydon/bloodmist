@@ -41,6 +41,8 @@ kind = "lua"
 route = "/api/lua"
 src = "workers/lua/hello.lua"
 allow_kv = true
+allow_r2 = true
+allow_sql = true
 
 # 5. Bare-metal native C SHA-256 microVM (~30 us warm snapshot restore)
 [[app]]

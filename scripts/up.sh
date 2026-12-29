@@ -7,9 +7,16 @@ cd "$ROOT"
 BLOODKEY_BIN="${BLOODKEY_BIN:-$ROOT/../bloodkey/target/bloodkey}"
 PETARD_BIN="${PETARD_BIN:-$ROOT/../petard/target/petard}"
 BLOODBAL_BIN="${BLOODBAL_BIN:-$ROOT/../bloodbal/target/bloodbal}"
+B4_BIN="${B4_BIN:-$ROOT/../b4/target/b4}"
+BLOODROW_BIN="${BLOODROW_BIN:-$ROOT/../bloodrow/target/bloodrow}"
+BLOODPACT_BIN="${BLOODPACT_BIN:-$ROOT/../bloodpact/target/bloodpact}"
 BIND="${BIND:-127.0.0.1}"
 PORT="${PORT:-8080}"
 BLOODKEY_PORT="${BLOODKEY_PORT:-6379}"
+B4_PORT="${B4_PORT:-9000}"
+BLOODROW_PORT="${BLOODROW_PORT:-8787}"
+BLOODPACT_PORT="${BLOODPACT_PORT:-7001}"
+DATA_DIR="${DATA_DIR:-/tmp/bloodmist-dist-${PORT}}"
 SOCK_PATH="${SOCK_PATH:-/tmp/bloodmist-petard-${PORT}.sock}"
 TLS_CERT="${TLS_CERT:-}"
 TLS_KEY="${TLS_KEY:-}"
@@ -68,6 +75,31 @@ echo "==> Starting bloodbal edge proxy (${SCHEME}://${BIND}:${PORT})..."
 "$BLOODBAL_BIN" --listen "${BIND}:${PORT}" --upstream "unix:${SOCK_PATH}" "${BLOODBAL_TLS_ARGS[@]}" &
 PIDS+=($!)
 
+mkdir -p "$DATA_DIR/b4" "$DATA_DIR/bloodrow" "$DATA_DIR/bloodpact"
+B4_STATUS="not found (build ../b4)"
+if [ -x "$B4_BIN" ]; then
+    echo "==> Starting b4 S3/R2 object store (http://${BIND}:${B4_PORT})..."
+    "$B4_BIN" serve --bind "${BIND}" --port "${B4_PORT}" --data-dir "${DATA_DIR}/b4" &
+    PIDS+=($!)
+    B4_STATUS="http://${BIND}:${B4_PORT}/"
+fi
+
+BLOODROW_STATUS="not found (build ../bloodrow)"
+if [ -x "$BLOODROW_BIN" ]; then
+    echo "==> Starting bloodrow serverless SQLite 3 (http://${BIND}:${BLOODROW_PORT})..."
+    "$BLOODROW_BIN" serve --bind "${BIND}" --port "${BLOODROW_PORT}" --data-dir "${DATA_DIR}/bloodrow" &
+    PIDS+=($!)
+    BLOODROW_STATUS="http://${BIND}:${BLOODROW_PORT}/"
+fi
+
+BLOODPACT_STATUS="not found (build ../bloodpact)"
+if [ -x "$BLOODPACT_BIN" ]; then
+    echo "==> Starting bloodpact consensus node (${BIND}:${BLOODPACT_PORT})..."
+    "$BLOODPACT_BIN" node --id 1 --listen "${BIND}:${BLOODPACT_PORT}" --data-dir "${DATA_DIR}/bloodpact" &
+    PIDS+=($!)
+    BLOODPACT_STATUS="${BIND}:${BLOODPACT_PORT}"
+fi
+
 echo ""
 echo "=================================================================="
 echo "  Bloodmist Pure-Blood Edge Workers Stack is LIVE!"
@@ -79,6 +111,9 @@ echo "  URL Shortener (201 -> 302):                POST ${SCHEME}://${BIND}:${PO
 echo "  Lua Isolated MicroVM:                      POST ${SCHEME}://${BIND}:${PORT}/api/lua"
 echo "  Native SHA-256 MicroVM:                    POST ${SCHEME}://${BIND}:${PORT}/api/sha256"
 echo "  Petard Live Telemetry:                     GET  ${SCHEME}://${BIND}:${PORT}/v1/metrics"
+echo "  b4 S3/R2 Object Store:                     ${B4_STATUS}"
+echo "  bloodrow SQLite 3 Server:                  ${BLOODROW_STATUS}"
+echo "  bloodpact Consensus Node:                  ${BLOODPACT_STATUS}"
 echo "  Press Ctrl-C to stop all services."
 echo "=================================================================="
 wait
