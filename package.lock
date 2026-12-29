@@ -52,9 +52,9 @@ Lock {
     LockedDep {
       name: "h1"
       url: "https://github.com/mcroydon/bloodbal.git"
-      version: "0.3.2"
-      commit: "aad5e5b606c613779ae2d38829188cbd3bc33ee3"
-      hash: "blake3:bff2a65290d7c76ed65597f07be308be134ce2b24aca6c90c964dac21a3a4069"
+      version: "0.4.0"
+      commit: "3fde2fed3fde6527b2fbebd464f74a05308019b6"
+      hash: "blake3:fd8f24860c9627b44748357dfa1cd0f06646d546e5c3eff5818f286439af4a70"
       path: "pkg/h1"
     }
     LockedDep {
@@ -175,6 +175,16 @@ Lock {
       hash: "blake3:9a33efa5f4d92a214d37acebffc563583fb373b68ba16daba092812812571dbb"
       path: "pkg/store"
       caps: [.Clock]
+    }
+    LockedDep {
+      name: "tls"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:51a776daeb370556ffca449b970638b07023084b3a419c43ab3a1abe1dbda80f"
+      path: "pkg/tls"
+      caps: [.Fs]
     }
     LockedDep {
       name: "web"

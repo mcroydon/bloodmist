@@ -1,20 +1,23 @@
-/// Bloodmist v0.2.0 — Direct Blood-to-Blood Single-Binary Cloudflare Workers Host.
+/// Bloodmist v0.5.0 — Direct Blood-to-Blood Single-Binary Cloudflare Workers Host.
 ///
 /// Zero Unix sockets. Zero loopback TCP hops. Zero HTTP re-parsing. Zero RESP2 framing.
 /// Non-blocking `std.sys.Poll` (kqueue/epoll) reactor supporting concurrent persistent
-/// HTTP/1.1 Keep-Alive browser connections in one ~670 KB native binary:
+/// HTTP/1.1 and native pure-Blood TLS 1.3 (`pkg/tls`) Keep-Alive browser connections:
 ///
-///   Client (concurrent HTTP/1.1 Keep-Alive via `std.sys.Poll`)
+///   Client (HTTP/1.1 or native TLS 1.3 via `pkg/tls` + `std.sys.Poll`)
 ///     -> bloodbal `h1.parse_request_head_into` (zero-alloc, CVE-hardened RFC 9112/9110)
 ///     -> petard `daemon.DirectRuntime.dispatch` (in-process HVF/KVM microVM snapshot)
 ///     -> bloodkey `store.Store` (in-process Valkey data store with `petard:<app>:` isolation)
+///     -> b4 `engine.B4Store` (in-process S3/R2 object store)
+///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.4.1"
+priv const BLOODMIST_VERSION: str = "0.5.0"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
 priv const IDLE_TIMEOUT_MS: u64 = 30_000u64
+priv const DEFAULT_TLS_HANDSHAKE_TIMEOUT_MS: u64 = 10_000u64
 priv const MAX_WRITE_RETRIES: u32 = 200u32
 priv const TOKEN_LISTENER: u64 = 1u64
 priv const TOKEN_CLIENT_BASE: u64 = 100u64
@@ -22,16 +25,28 @@ priv const TOKEN_CLIENT_BASE: u64 = 100u64
 priv struct ClientSlot {
     alive: bool
     raw_fd: i32
+    is_tls: bool
+    tls_handshaking: bool
+    close_after_flush: bool
+    wire_rx: std.bytes.Bytes
+    wire_tx: std.bytes.Bytes
     rx: std.bytes.Bytes
     last_active_ms: u64
+    handshake_deadline_ms: u64
 }
 
 priv fn ClientSlot.empty() -> ClientSlot {
     ClientSlot {
         alive: false
         raw_fd: -1i32
+        is_tls: false
+        tls_handshaking: false
+        close_after_flush: false
+        wire_rx: std.bytes.Bytes.new()
+        wire_tx: std.bytes.Bytes.new()
         rx: std.bytes.Bytes.new()
         last_active_ms: 0u64
+        handshake_deadline_ms: 0u64
     }
 }
 
@@ -43,15 +58,74 @@ priv fn parse_u16_arg(s: str) -> Option<u16> {
     if v > 0u64 && v <= 65535u64 { .Some(v.to_u16()) } else { .None }
 }
 
-priv fn close_slot(mut slots: Vec<ClientSlot>, mut poll: std.sys.Poller, idx: u64) needs { std.sys.Net, std.sys.Poll } {
+priv fn parse_u64_arg(s: str) -> Option<u64> {
+    let v = try { std.num.parse_u64(s)? } catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if v > 0u64 { .Some(v) } else { .None }
+}
+
+priv fn close_slot(
+    mut slots: Vec<ClientSlot>
+    mut tls_rt: TlsRuntime
+    mut poll: std.sys.Poller
+    idx: u64
+) needs { std.sys.Net, std.sys.Poll } {
     if !slots[idx].alive { return }
     let rfd = slots[idx].raw_fd
+    if slots[idx].is_tls {
+        tls_reset_slot(mut tls_rt, idx, mut slots[idx].wire_tx, false)
+    }
     slots[idx].alive = false
     slots[idx].raw_fd = -1i32
+    slots[idx].is_tls = false
+    slots[idx].tls_handshaking = false
+    slots[idx].close_after_flush = false
+    slots[idx].wire_rx.clear()
+    slots[idx].wire_tx.clear()
     slots[idx].rx.clear()
+    slots[idx].handshake_deadline_ms = 0u64
     if rfd >= 0i32 {
         let _ = try { std.sys.Poll.deregister(mut poll, rfd)?; true } catch { std.sys.IoError { .. } => false }
         std.sys.Net.close_quiet(std.os.from_raw(rfd))
+    }
+}
+
+priv fn flush_wire_tx(mut slot: ClientSlot) -> bool needs { std.sys.Net } {
+    if slot.wire_tx.is_empty() { return true }
+    let f = std.os.from_raw(slot.raw_fd)
+    let ok = true
+    while !slot.wire_tx.is_empty() {
+        let sent_opt: Option<u64> = try {
+            .Some(std.sys.Net.send_from(f, slot.wire_tx, 0u64)?)
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == .WouldBlock { break }
+                ok = false
+                break
+            }
+        }
+        let .Some(sent) = sent_opt else { break }
+        if sent == 0u64 { ok = false; break }
+        slot.wire_tx.consume(sent)
+    }
+    let _ = std.os.into_raw(move f)
+    ok
+}
+
+priv fn sync_slot_poll_interest(mut poll: std.sys.Poller, idx: u64, slot: ClientSlot) needs { std.sys.Poll } {
+    if !slot.alive || slot.raw_fd < 0i32 { return }
+    let interest = if !slot.wire_tx.is_empty() {
+        std.sys.Interest.of(.Readable).with(.Writable)
+    } else {
+        std.sys.Interest.of(.Readable)
+    }
+    let _ = try {
+        std.sys.Poll.modify(mut poll, slot.raw_fd, std.sys.Token { raw: TOKEN_CLIENT_BASE + idx }, interest)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
     }
 }
 
@@ -89,32 +163,76 @@ priv fn send_vectored_bounded(raw_fd: i32, head: [u8], body: [u8]) -> bool needs
     ok
 }
 
-priv fn send_direct_resp(raw_fd: i32, resp: daemon.DirectResponse, keep_alive: bool) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn send_direct_resp(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    resp: daemon.DirectResponse
+    keep_alive: bool
+) -> bool needs { std.sys.Net, std.sys.Clock } {
     let conn_hdr = if keep_alive { "keep-alive" } else { "close" }
     let head = "HTTP/1.1 ${resp.status_line}\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.content_length}\r\nConnection: ${conn_hdr}\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\nVia: 1.1 bloodmist\r\n${resp.extra_headers}\r\n"
     let hb = std.bytes.of_str(head)
     let empty_body: [u8; 0] = []
-    if resp.is_head || resp.body.len() == 0u64 {
-        send_vectored_bounded(raw_fd, hb, empty_body)
-    } else {
-        send_vectored_bounded(raw_fd, hb, resp.body)
+    if !slot.is_tls {
+        return if resp.is_head || resp.body.len() == 0u64 {
+            send_vectored_bounded(slot.raw_fd, hb, empty_body)
+        } else {
+            send_vectored_bounded(slot.raw_fd, hb, resp.body)
+        }
+    }
+    if !tls_seal_plain(mut tls_rt, idx, hb, mut slot.wire_tx) { return false }
+    if !resp.is_head && !resp.body.is_empty() {
+        if !tls_seal_plain(mut tls_rt, idx, resp.body, mut slot.wire_tx) { return false }
+    }
+    flush_wire_tx(mut slot)
+}
+
+priv fn send_simple_err(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    status: str
+    body: str
+) needs { std.sys.Net, std.sys.Clock } {
+    let bb = std.bytes.of_str(body)
+    let head = "HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${bb.len()}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
+    let hb = std.bytes.of_str(head)
+    if !slot.is_tls {
+        let _ = send_vectored_bounded(slot.raw_fd, hb, bb)
+        return
+    }
+    if tls_seal_plain(mut tls_rt, idx, hb, mut slot.wire_tx) && tls_seal_plain(mut tls_rt, idx, bb, mut slot.wire_tx) {
+        let _ = flush_wire_tx(mut slot)
     }
 }
 
-priv fn send_simple_err(raw_fd: i32, status: str, body: str) needs { std.sys.Net, std.sys.Clock } {
-    let bb = std.bytes.of_str(body)
-    let head = "HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${bb.len()}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
-    let _ = send_vectored_bounded(raw_fd, std.bytes.of_str(head), bb)
+priv fn ascii_eq_ignore_case(a: [u8], b: str) -> bool {
+    let bb = std.bytes.of_str(b)
+    if a.len() != bb.len() { return false }
+    for i in 0u64..a.len() {
+        let ca = if a[i] >= 'A' && a[i] <= 'Z' { a[i] + 32u8 } else { a[i] }
+        let cb = if bb[i] >= 'A' && bb[i] <= 'Z' { bb[i] + 32u8 } else { bb[i] }
+        if ca != cb { return false }
+    }
+    true
 }
 
-priv fn headers_to_block(buf: [u8], headers: [h1.Header]) -> str {
+priv fn headers_to_block(buf: [u8], headers: [h1.Header], is_tls: bool) -> str {
     let out = std.bytes.Bytes.with_capacity(256u64)
     for i in 0u64..headers.len() {
         let h = headers[i]
-        out.push_bytes(h.name.slice(buf))
+        let name = h.name.slice(buf)
+        if ascii_eq_ignore_case(name, "x-forwarded-proto") { continue }
+        out.push_bytes(name)
         out.push_str(": ")
         out.push_bytes(h.value.slice(buf))
         out.push_byte('\n')
+    }
+    if is_tls {
+        out.push_str("X-Forwarded-Proto: https\n")
+    } else {
+        out.push_str("X-Forwarded-Proto: http\n")
     }
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -387,39 +505,41 @@ priv fn handle_embedded_sql(
     json_resp(404u32, "404 Not Found", "{\"error\":\"sql_route_not_found\"}\n")
 }
 
-/// Attempts to parse and serve one complete HTTP/1.1 request from `rx`.
+/// Attempts to parse and serve one complete HTTP/1.1 request from `slot.rx`.
 /// Returns: `0` = need more bytes, `1` = served & keep-alive, `2` = close connection.
 priv fn try_serve_one(
-    raw_fd: i32
-    mut rx: std.bytes.Bytes
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
     h1_limits: h1.Limits
     mut scratch_headers: Vec<h1.Header>
     mut rt: daemon.DirectRuntime
     bk_store: std.sync.Mutex<store.Store>
     mut r2_store: engine.B4Store
     mut sql_store: rowstore.RowStore
+    tls_stats: TlsStats
 ) -> u8 needs {
     hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random
 } {
-    if rx.len() == 0u64 { return 0u8 }
+    if slot.rx.len() == 0u64 { return 0u8 }
 
     scratch_headers.clear()
-    let meta = match h1.parse_request_head_into(rx.view_of(), h1_limits, mut scratch_headers) {
+    let meta = match h1.parse_request_head_into(slot.rx.view_of(), h1_limits, mut scratch_headers) {
         .Complete { meta } => meta
         .Incomplete => {
-            if rx.len() >= h1_limits.max_head_bytes {
-                send_simple_err(raw_fd, "431 Request Header Fields Too Large", "{\"error\":\"headers_too_large\"}\n")
+            if slot.rx.len() >= h1_limits.max_head_bytes {
+                send_simple_err(mut slot, mut tls_rt, idx, "431 Request Header Fields Too Large", "{\"error\":\"headers_too_large\"}\n")
                 return 2u8
             }
             return 0u8
         }
         .Error { .. } => {
-            send_simple_err(raw_fd, "400 Bad Request", "{\"error\":\"bad_http_request\"}\n")
+            send_simple_err(mut slot, mut tls_rt, idx, "400 Bad Request", "{\"error\":\"bad_http_request\"}\n")
             return 2u8
         }
     }
 
-    // Check if complete body is already buffered in `rx` before consuming head
+    // Check if complete body is already buffered in `slot.rx` before consuming head
     let body = Vec.new<u8>()
     let total_consume: u64 = meta.head_len
     let keep_alive = meta.keep_alive
@@ -428,20 +548,20 @@ priv fn try_serve_one(
         .None => {}
         .ContentLength { len } => {
             if len > MAX_REQ_BODY {
-                send_simple_err(raw_fd, "413 Content Too Large", "{\"error\":\"body_too_large\"}\n")
+                send_simple_err(mut slot, mut tls_rt, idx, "413 Content Too Large", "{\"error\":\"body_too_large\"}\n")
                 return 2u8
             }
-            if rx.len() < meta.head_len + len {
+            if slot.rx.len() < meta.head_len + len {
                 return 0u8
             }
-            let rv = rx.view_of()
+            let rv = slot.rx.view_of()
             for bi in 0u64..len { body.push(rv[meta.head_len + bi]) }
             total_consume = meta.head_len + len
         }
         .Chunked => {
             let dec = h1.ChunkDecoder.new(h1_limits)
             let pos = meta.head_len
-            let rv = rx.view_of()
+            let rv = slot.rx.view_of()
             let done_chunk = false
             while !done_chunk {
                 if pos >= rv.len() { return 0u8 }
@@ -449,7 +569,7 @@ priv fn try_serve_one(
                     .Data { span, consumed } => {
                         let chunk = span.slice(rv[pos..rv.len()])
                         if body.len() + chunk.len() > MAX_REQ_BODY {
-                            send_simple_err(raw_fd, "413 Content Too Large", "{\"error\":\"body_too_large\"}\n")
+                            send_simple_err(mut slot, mut tls_rt, idx, "413 Content Too Large", "{\"error\":\"body_too_large\"}\n")
                             return 2u8
                         }
                         for ci in 0u64..chunk.len() { body.push(chunk[ci]) }
@@ -464,7 +584,7 @@ priv fn try_serve_one(
                         done_chunk = true
                     }
                     .Error { .. } => {
-                        send_simple_err(raw_fd, "400 Bad Request", "{\"error\":\"bad_chunked_body\"}\n")
+                        send_simple_err(mut slot, mut tls_rt, idx, "400 Bad Request", "{\"error\":\"bad_chunked_body\"}\n")
                         return 2u8
                     }
                 }
@@ -476,19 +596,27 @@ priv fn try_serve_one(
         }
     }
 
-    // Extract head strings cleanly, then consume entire request from `rx`
-    let rv_head = rx.view_of()
+    // Extract head strings cleanly, then consume entire request from `slot.rx`
+    let rv_head = slot.rx.view_of()
     let method = std.text.from_utf8_lossy(meta.method_span.slice(rv_head))
     let raw_target = std.text.from_utf8_lossy(meta.target.slice(rv_head))
     let host = match meta.host {
         .Some(hs) => std.text.from_utf8_lossy(hs.slice(rv_head))
         .None => ""
     }
-    let headers_block = headers_to_block(rv_head, scratch_headers)
-    rx.consume(total_consume)
+    let headers_block = headers_to_block(rv_head, scratch_headers, slot.is_tls)
+    slot.rx.consume(total_consume)
+
+    // Built-in embedded TLS 1.3 telemetry endpoint
+    let (req_path, _) = daemon.split_target(raw_target)
+    if method == "GET" && req_path == "/v1/tls/stats" {
+        let en = if tls_stats.enabled { "true" } else { "false" }
+        let j = "{\"backend\":\"blood-pkg-tls\",\"mode\":\"direct\",\"tls_enabled\":${en},\"tls_version\":\"1.3\",\"tls_handshakes_completed\":${tls_stats.handshakes_completed},\"tls_handshakes_failed\":${tls_stats.handshakes_failed}}\n"
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
 
     // Built-in embedded bloodkey store telemetry endpoint
-    let (req_path, _) = daemon.split_target(raw_target)
     if method == "GET" && req_path == "/v1/kv/stats" {
         let now_ms = store.now_wall_ms()
         let stats_json = bk_store.with { mut st =>
@@ -507,7 +635,7 @@ priv fn try_serve_one(
             content_length: sb.len()
             is_head: false
         }
-        let sent_ok = send_direct_resp(raw_fd, resp, keep_alive)
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
@@ -515,12 +643,12 @@ priv fn try_serve_one(
     if method == "GET" && req_path == "/v1/r2/stats" {
         let st = r2_store.stats()
         let j = "{\"backend\":\"b4-embedded\",\"mode\":\"direct\",\"buckets\":${st.buckets},\"objects\":${st.objects},\"total_bytes\":${st.total_bytes},\"rs_repairs_total\":${st.rs_repairs_total}}\n"
-        let sent_ok = send_direct_resp(raw_fd, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if req_path == "/r2" || req_path.starts_with("/r2/") {
         let resp = handle_embedded_r2(mut r2_store, method, req_path, body)
-        let sent_ok = send_direct_resp(raw_fd, resp, keep_alive)
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
@@ -528,12 +656,12 @@ priv fn try_serve_one(
     if method == "GET" && req_path == "/v1/sql/stats" {
         let st = sql_store.stats()
         let j = "{\"backend\":\"bloodrow-embedded\",\"mode\":\"direct\",\"databases\":${st.databases},\"queries_total\":${st.queries_total},\"writes_total\":${st.writes_total},\"snapshots_total\":${st.snapshots_total}}\n"
-        let sent_ok = send_direct_resp(raw_fd, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if req_path == "/sql/databases" || req_path.starts_with("/sql/databases/") {
         let resp = handle_embedded_sql(mut sql_store, method, req_path, body)
-        let sent_ok = send_direct_resp(raw_fd, resp, keep_alive)
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
@@ -576,7 +704,7 @@ priv fn try_serve_one(
         },
     )
 
-    let sent_ok = send_direct_resp(raw_fd, dresp, keep_alive)
+    let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, dresp, keep_alive)
     if sent_ok && keep_alive { 1u8 } else { 2u8 }
 }
 
@@ -586,6 +714,9 @@ priv struct DirectOpts {
     port_override: Option<u16>
     r2_dir: str
     sql_dir: str
+    tls_cert: str
+    tls_key: str
+    tls_handshake_timeout_ms: u64
 }
 
 priv fn run_direct(opts: DirectOpts) -> u8 needs {
@@ -596,6 +727,26 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     let port_override = opts.port_override
     let r2_dir = opts.r2_dir
     let sql_dir = opts.sql_dir
+    let tls_cert = opts.tls_cert
+    let tls_key = opts.tls_key
+    let tls_hs_timeout_ms = opts.tls_handshake_timeout_ms
+
+    let tls_enabled = !tls_cert.is_empty() || !tls_key.is_empty()
+    if tls_enabled && (tls_cert.is_empty() || tls_key.is_empty()) {
+        std.sys.Stdio.eprintln("bloodmist: --tls-cert and --tls-key must both be specified")
+        return 2u8
+    }
+
+    let tls_rt = try {
+        tls_runtime_init(tls_cert, tls_key, MAX_CLIENTS)?
+    } catch {
+        err => {
+            std.sys.Stdio.eprintln("bloodmist: TLS initialization failed: $err")
+            return 2u8
+        }
+    }
+    defer { tls_runtime_close(move tls_rt) }
+
     let text = try {
         std.sys.Fs.read_text(config_path)?
     } catch {
@@ -621,7 +772,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     let bind = if bind_override != "" { bind_override.clone() } else { cfg.bind.clone() }
     let port: u16 = match port_override {
         .Some(p) => p
-        .None => 8080u16
+        .None => if tls_enabled { 8443u16 } else { 8080u16 }
     }
 
     // 1. Embedded `petard` DirectRuntime (pre-warms Apple Silicon HVF / Linux KVM microVM!)
@@ -634,7 +785,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
         }
     }
 
-    // 2. Non-blocking HTTP/1.1 TCP listener + `std.sys.Poll` (kqueue/epoll)
+    // 2. Non-blocking HTTP/1.1 or native TLS 1.3 TCP listener + `std.sys.Poll` (kqueue/epoll)
     let addr = try {
         std.sys.SocketAddr.parse_ip(bind, port)?
     } catch {
@@ -677,8 +828,11 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     let bk_store = std.sync.Mutex.new(store.Store.new(16u32))
     let r2_store = engine.B4Store.open(chunk.Config { data_dir: r2_dir.clone(), data_shards: 1u32, parity_shards: 0u32, storage_nodes: [] }, [])
     let sql_store = rowstore.RowStore.open(rowstore.Config.local(sql_dir))
+    let tls_stats = TlsStats { enabled: tls_enabled, handshakes_completed: 0u64, handshakes_failed: 0u64 }
 
-    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store + b4/engine + bloodrow/rowstore) listening on http://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
+    let scheme = if tls_enabled { "https" } else { "http" }
+    let tls_tag = if tls_enabled { ", tls=1.3" } else { "" }
+    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store + b4/engine + bloodrow/rowstore${tls_tag}) listening on ${scheme}://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(banner))?; true } catch { std.sys.IoError { .. } => false }
 
     let slots = Vec.with_capacity<ClientSlot>(MAX_CLIENTS)
@@ -727,8 +881,20 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                             if watched {
                                 slots[si].alive = true
                                 slots[si].raw_fd = c_raw
+                                slots[si].is_tls = tls_enabled
+                                slots[si].tls_handshaking = tls_enabled
+                                slots[si].close_after_flush = false
+                                slots[si].wire_rx.clear()
+                                slots[si].wire_tx.clear()
                                 slots[si].rx.clear()
                                 slots[si].last_active_ms = now_ms
+                                slots[si].handshake_deadline_ms = if tls_enabled { now_ms + tls_hs_timeout_ms } else { 0u64 }
+                                if tls_enabled {
+                                    if !tls_start_slot(mut tls_rt, si, mut slots[si].wire_tx) {
+                                        tls_stats.handshakes_failed = tls_stats.handshakes_failed + 1u64
+                                        close_slot(mut slots, mut tls_rt, mut poll, si)
+                                    }
+                                }
                             } else {
                                 std.sys.Net.close_quiet(std.os.from_raw(c_raw))
                             }
@@ -743,37 +909,114 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                 if si >= MAX_CLIENTS || !slots[si].alive { continue }
                 let rfd = slots[si].raw_fd
                 let dead = false
-                if ev.readable {
+
+                if ev.writable && slots[si].is_tls && !slots[si].wire_tx.is_empty() {
+                    if !flush_wire_tx(mut slots[si]) {
+                        dead = true
+                    } else if slots[si].close_after_flush && slots[si].wire_tx.is_empty() {
+                        close_slot(mut slots, mut tls_rt, mut poll, si)
+                        continue
+                    }
+                }
+
+                if !dead && ev.readable {
                     let f = std.os.from_raw(rfd)
-                    while slots[si].rx.len() < MAX_REQ_BODY + 32768u64 {
-                        let got: Option<u64> = try {
-                            .Some(std.sys.Net.recv_upto(f, mut slots[si].rx, 16384u64)?)
-                        } catch {
-                            std.sys.IoError { kind, .. } => {
-                                if kind == .WouldBlock { break }
-                                dead = true
-                                break
+                    if slots[si].is_tls {
+                        let max_wire = if slots[si].tls_handshaking { TLS_WIRE_RX_CAP } else { MAX_REQ_BODY + 65536u64 }
+                        while slots[si].wire_rx.len() < max_wire {
+                            let got: Option<u64> = try {
+                                .Some(std.sys.Net.recv_upto(f, mut slots[si].wire_rx, 16384u64)?)
+                            } catch {
+                                std.sys.IoError { kind, .. } => {
+                                    if kind == .WouldBlock { break }
+                                    dead = true
+                                    break
+                                }
+                            }
+                            if got is .Some(n) {
+                                if n == 0u64 { dead = true; break }
+                                slots[si].last_active_ms = now_ms
                             }
                         }
-                        if got is .Some(n) {
-                            if n == 0u64 { dead = true; break }
-                            slots[si].last_active_ms = now_ms
+                    } else {
+                        while slots[si].rx.len() < MAX_REQ_BODY + 32768u64 {
+                            let got: Option<u64> = try {
+                                .Some(std.sys.Net.recv_upto(f, mut slots[si].rx, 16384u64)?)
+                            } catch {
+                                std.sys.IoError { kind, .. } => {
+                                    if kind == .WouldBlock { break }
+                                    dead = true
+                                    break
+                                }
+                            }
+                            if got is .Some(n) {
+                                if n == 0u64 { dead = true; break }
+                                slots[si].last_active_ms = now_ms
+                            }
                         }
                     }
                     let _ = std.os.into_raw(move f)
                 }
 
-                // Serve all complete pipelined/keep-alive requests buffered in `slots[si].rx`
-                let close_after = false
-                while !close_after {
-                    let st = try_serve_one(rfd, mut slots[si].rx, h1_limits, mut scratch_headers, mut rt, bk_store, mut r2_store, mut sql_store)
-                    if st == 0u8 { break }
-                    else if st == 1u8 { slots[si].last_active_ms = now_ms }
-                    else { close_after = true }
+                if !dead && slots[si].is_tls && slots[si].tls_handshaking {
+                    match tls_step_handshake(mut tls_rt, si, mut slots[si].wire_rx, mut slots[si].wire_tx) {
+                        .NeedMore => {
+                            if !flush_wire_tx(mut slots[si]) { dead = true }
+                        }
+                        .Established => {
+                            slots[si].tls_handshaking = false
+                            slots[si].handshake_deadline_ms = 0u64
+                            tls_stats.handshakes_completed = tls_stats.handshakes_completed + 1u64
+                            if !flush_wire_tx(mut slots[si]) { dead = true }
+                        }
+                        .Failed => {
+                            tls_stats.handshakes_failed = tls_stats.handshakes_failed + 1u64
+                            let _ = flush_wire_tx(mut slots[si])
+                            dead = true
+                        }
+                    }
                 }
 
-                if close_after || dead || ev.hangup || ev.error {
-                    close_slot(mut slots, mut poll, si)
+                if !dead && slots[si].is_tls && !slots[si].tls_handshaking {
+                    let (ok_dec, peer_eof, dec_n) = tls_decrypt_records(
+                        mut tls_rt,
+                        si,
+                        mut slots[si].wire_rx,
+                        mut slots[si].rx,
+                        MAX_REQ_BODY + 32768u64,
+                        mut slots[si].wire_tx,
+                    )
+                    if dec_n > 0u64 { slots[si].last_active_ms = now_ms }
+                    if !ok_dec {
+                        let _ = flush_wire_tx(mut slots[si])
+                        dead = true
+                    } else if peer_eof {
+                        dead = true
+                    }
+                }
+
+                // Serve all complete pipelined/keep-alive requests buffered in `slots[si].rx`
+                let close_after = slots[si].close_after_flush
+                if !dead && !slots[si].tls_handshaking {
+                    while !close_after {
+                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, mut r2_store, mut sql_store, tls_stats)
+                        if st == 0u8 { break }
+                        else if st == 1u8 { slots[si].last_active_ms = now_ms }
+                        else { close_after = true }
+                    }
+                }
+
+                if close_after && slots[si].is_tls && !slots[si].wire_tx.is_empty() && !dead {
+                    slots[si].close_after_flush = true
+                    sync_slot_poll_interest(mut poll, si, slots[si])
+                } else if close_after || dead || ev.hangup || ev.error {
+                    if slots[si].is_tls && !dead && !ev.hangup && !ev.error && !slots[si].tls_handshaking {
+                        tls_reset_slot(mut tls_rt, si, mut slots[si].wire_tx, true)
+                        let _ = flush_wire_tx(mut slots[si])
+                    }
+                    close_slot(mut slots, mut tls_rt, mut poll, si)
+                } else if slots[si].is_tls {
+                    sync_slot_poll_interest(mut poll, si, slots[si])
                 }
             }
         }
@@ -781,9 +1024,16 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
         if now_ms >= next_sweep_ms {
             for si in 0u64..MAX_CLIENTS {
                 if slots[si].alive {
-                    let limit_ms = if slots[si].rx.len() > 0u64 { HEADER_TIMEOUT_MS } else { IDLE_TIMEOUT_MS }
-                    if now_ms >= slots[si].last_active_ms + limit_ms {
-                        close_slot(mut slots, mut poll, si)
+                    if slots[si].tls_handshaking {
+                        if slots[si].handshake_deadline_ms > 0u64 && now_ms >= slots[si].handshake_deadline_ms {
+                            tls_stats.handshakes_failed = tls_stats.handshakes_failed + 1u64
+                            close_slot(mut slots, mut tls_rt, mut poll, si)
+                        }
+                    } else {
+                        let limit_ms = if slots[si].rx.len() > 0u64 { HEADER_TIMEOUT_MS } else { IDLE_TIMEOUT_MS }
+                        if now_ms >= slots[si].last_active_ms + limit_ms {
+                            close_slot(mut slots, mut tls_rt, mut poll, si)
+                        }
                     }
                 }
             }
@@ -791,7 +1041,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
         }
     }
 
-    for si in 0u64..MAX_CLIENTS { close_slot(mut slots, mut poll, si) }
+    for si in 0u64..MAX_CLIENTS { close_slot(mut slots, mut tls_rt, mut poll, si) }
     let _ = try { std.sys.Poll.close(mut poll)?; true } catch { std.sys.IoError { .. } => false }
     std.sys.Net.close_quiet(std.os.from_raw(raw_listener))
     let _ = std.sync.Mutex.into_inner(move bk_store)
@@ -808,6 +1058,9 @@ pub fn main() -> u8 {
         let port_opt: Option<u16> = .None
         let r2_dir = ".bloodmist_r2"
         let sql_dir = ".bloodmist_sql"
+        let tls_cert = ""
+        let tls_key = ""
+        let tls_hs_timeout_ms = DEFAULT_TLS_HANDSHAKE_TIMEOUT_MS
 
         let i: u64 = 0u64
         while i < args.len() {
@@ -827,8 +1080,20 @@ pub fn main() -> u8 {
             } else if a == "--sql-data" && i + 1u64 < args.len() {
                 sql_dir = args[i + 1u64].clone()
                 i = i + 2u64
+            } else if a == "--tls-cert" && i + 1u64 < args.len() {
+                tls_cert = args[i + 1u64].clone()
+                i = i + 2u64
+            } else if a == "--tls-key" && i + 1u64 < args.len() {
+                tls_key = args[i + 1u64].clone()
+                i = i + 2u64
+            } else if a == "--tls-handshake-timeout-ms" && i + 1u64 < args.len() {
+                match parse_u64_arg(args[i + 1u64]) {
+                    .Some(v) => tls_hs_timeout_ms = v
+                    .None => {}
+                }
+                i = i + 2u64
             } else if a == "--help" || a == "-h" {
-                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Workers + KV + Object Store + SQLite Host\nUsage: bloodmist [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2] [--sql-data .bloodmist_sql]\n"
+                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Workers + KV + Object Store + SQLite Host\nUsage: bloodmist [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2] [--sql-data .bloodmist_sql] [--tls-cert cert.pem --tls-key key.pem] [--tls-handshake-timeout-ms 10000]\n"
                 let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))?; true } catch { std.sys.IoError { .. } => false }
                 return 0u8
             } else {
@@ -836,6 +1101,15 @@ pub fn main() -> u8 {
             }
         }
 
-        run_direct(DirectOpts { config_path, bind_override: bind, port_override: port_opt, r2_dir, sql_dir })
+        run_direct(DirectOpts {
+            config_path,
+            bind_override: bind,
+            port_override: port_opt,
+            r2_dir,
+            sql_dir,
+            tls_cert,
+            tls_key,
+            tls_handshake_timeout_ms: tls_hs_timeout_ms,
+        })
     }
 }

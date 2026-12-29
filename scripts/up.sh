@@ -11,6 +11,18 @@ BIND="${BIND:-127.0.0.1}"
 PORT="${PORT:-8080}"
 BLOODKEY_PORT="${BLOODKEY_PORT:-6379}"
 SOCK_PATH="${SOCK_PATH:-/tmp/bloodmist-petard-${PORT}.sock}"
+TLS_CERT="${TLS_CERT:-}"
+TLS_KEY="${TLS_KEY:-}"
+SCHEME="http"
+BLOODBAL_TLS_ARGS=()
+if [ -n "$TLS_CERT" ] || [ -n "$TLS_KEY" ]; then
+    if [ -z "$TLS_CERT" ] || [ -z "$TLS_KEY" ]; then
+        echo "error: TLS_CERT and TLS_KEY must both be set" >&2
+        exit 2
+    fi
+    SCHEME="https"
+    BLOODBAL_TLS_ARGS=(--tls-cert "$TLS_CERT" --tls-key "$TLS_KEY")
+fi
 
 for bin in "$BLOODKEY_BIN" "$PETARD_BIN" "$BLOODBAL_BIN"; do
     if [ ! -x "$bin" ]; then
@@ -52,21 +64,21 @@ for _ in $(seq 1 60); do
     sleep 0.05
 done
 
-echo "==> Starting bloodbal edge proxy (http://${BIND}:${PORT})..."
-"$BLOODBAL_BIN" --listen "${BIND}:${PORT}" --upstream "unix:${SOCK_PATH}" &
+echo "==> Starting bloodbal edge proxy (${SCHEME}://${BIND}:${PORT})..."
+"$BLOODBAL_BIN" --listen "${BIND}:${PORT}" --upstream "unix:${SOCK_PATH}" "${BLOODBAL_TLS_ARGS[@]}" &
 PIDS+=($!)
 
 echo ""
 echo "=================================================================="
 echo "  Bloodmist Pure-Blood Edge Workers Stack is LIVE!"
-echo "  Web Console (blood-web live SSR + island): http://${BIND}:${PORT}/"
-echo "  Zero-JS Architecture Page:                 http://${BIND}:${PORT}/about/"
-echo "  blood-web Edge Worker Ping:                http://${BIND}:${PORT}/edge/ping"
-echo "  Blood-Wasm Counter (bloodkey KV):          POST http://${BIND}:${PORT}/api/counter"
-echo "  URL Shortener (201 -> 302):                POST http://${BIND}:${PORT}/go"
-echo "  Lua Isolated MicroVM:                      POST http://${BIND}:${PORT}/api/lua"
-echo "  Native SHA-256 MicroVM:                    POST http://${BIND}:${PORT}/api/sha256"
-echo "  Petard Live Telemetry:                     GET  http://${BIND}:${PORT}/v1/metrics"
+echo "  Web Console (blood-web live SSR + island): ${SCHEME}://${BIND}:${PORT}/"
+echo "  Zero-JS Architecture Page:                 ${SCHEME}://${BIND}:${PORT}/about/"
+echo "  blood-web Edge Worker Ping:                ${SCHEME}://${BIND}:${PORT}/edge/ping"
+echo "  Blood-Wasm Counter (bloodkey KV):          POST ${SCHEME}://${BIND}:${PORT}/api/counter"
+echo "  URL Shortener (201 -> 302):                POST ${SCHEME}://${BIND}:${PORT}/go"
+echo "  Lua Isolated MicroVM:                      POST ${SCHEME}://${BIND}:${PORT}/api/lua"
+echo "  Native SHA-256 MicroVM:                    POST ${SCHEME}://${BIND}:${PORT}/api/sha256"
+echo "  Petard Live Telemetry:                     GET  ${SCHEME}://${BIND}:${PORT}/v1/metrics"
 echo "  Press Ctrl-C to stop all services."
 echo "=================================================================="
 wait

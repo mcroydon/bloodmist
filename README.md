@@ -5,14 +5,15 @@
 ![Bloodmist Live Edge Console](docs/screenshot.png)
 
 Supports **two deployment modes**:
-1. **Direct Blood-to-Blood Single Binary (`./target/bloodmist`, ~5.3 MB — ZERO inter-tier sockets!):** Embeds `bloodbal` (`v0.3.2` `pkg/h1`), `petard` (`v0.3.2` `DirectRuntime` HVF/KVM), `bloodkey` (`v0.9.1` `pkg/store`), `b4` (`v0.2.0` `pkg/engine`), and `bloodrow` (`v0.1.1` `rowstore` pure-Blood SQLite 3) directly in one process on **Blood `0.0.26`** over a non-blocking `std.sys.Poll` Keep-Alive reactor with zero-copy `send_vectored2` (`writev`) and Slowloris header timeout protection (**`111 µs/req` / `9,039 req/s`** native microVM, **`340 µs/req` / `2,941 req/s`** Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!).
-2. **Multi-Process Distributed Topology (`./scripts/up.sh`):** Full `bloodbal` → Unix domain socket → `petard --workers 4` multi-process HVF/KVM pool → standalone `bloodkey` server (**48 concurrent mixed requests in `52.3 ms`** across 4 HVF workers) for multi-core / multi-node scaling.
+1. **Direct Blood-to-Blood Single Binary (`./target/bloodmist` — ZERO inter-tier sockets!):** Embeds `bloodbal` (`v0.4.0` `pkg/h1`), native pure-Blood TLS 1.3 (`pkg/tls`), `petard` (`v0.3.2` `DirectRuntime` HVF/KVM), `bloodkey` (`v0.9.1` `pkg/store`), `b4` (`v0.2.0` `pkg/engine`), and `bloodrow` (`v0.2.0` `rowstore` pure-Blood SQLite 3) directly in one process on **Blood `0.0.26`** over a non-blocking `std.sys.Poll` Keep-Alive reactor with zero-copy `send_vectored2` (`writev`), Slowloris header timeout, and stalled TLS handshake timeout protection (**`111 µs/req` / `9,039 req/s`** native microVM, **`340 µs/req` / `2,941 req/s`** Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!).
+2. **Multi-Process Distributed Topology (`./scripts/up.sh`):** Full `bloodbal v0.4.0` (HTTP/1.1 or native TLS 1.3 via `TLS_CERT`/`TLS_KEY`) → Unix domain socket → `petard --workers 4` multi-process HVF/KVM pool → standalone `bloodkey` server (**48 concurrent mixed requests in `52.3 ms`** across 4 HVF workers) for multi-core / multi-node scaling.
 
 ```text
 Direct Blood-to-Blood Mode (target/bloodmist — 1 binary, 0 Unix/TCP intermediaries):
-Browser / curl (HTTP/1.1 Keep-Alive)
+Browser / curl (HTTP/1.1 Keep-Alive or native pure-Blood TLS 1.3 via pkg/tls)
   ▼
 bloodmist (std.sys.Poll non-blocking reactor)
+  ├── TLS 1.3:  pkg/tls          (zero-FFI pure-Blood TLS 1.3, authoritative X-Forwarded-Proto, /v1/tls/stats)
   ├── Ingress:  bloodbal/pkg/h1  (zero-alloc, CVE-hardened RFC 9112/9110 parser)
   ├── Compute:  petard DirectRuntime (Apple Silicon HVF / Linux KVM microVM snapshot)
   │               ├── /             -> edge_router.wasm  (blood-web Worker + SSR/WASM site)
@@ -47,7 +48,10 @@ Ensure sibling repos (`bloodbal`, `petard`, `bloodkey`) are built next to `blood
 # 2a. Run the Direct Blood-to-Blood single binary (zero Unix/TCP sockets!) on http://127.0.0.1:8080
 ./target/bloodmist --config config/workers.toml --port 8080
 
-# 2b. Or run the multi-process 4-worker topology (bloodbal -> unix -> petard --workers 4 -> bloodkey)
+# 2b. Or enable native pure-Blood TLS 1.3 directly on https://127.0.0.1:8443
+./target/bloodmist --config config/workers.toml --port 8443 --tls-cert cert.pem --tls-key key.pem
+
+# 2c. Or run the multi-process 4-worker topology (optionally with TLS_CERT=... TLS_KEY=...)
 ./scripts/up.sh
 ```
 
@@ -88,13 +92,16 @@ curl http://127.0.0.1:8080/v1/metrics
 # Direct Blood-to-Blood single-binary probe, security checks + Keep-Alive benchmark (21 probes)
 python3 tools/direct_probe.py
 
+# Native pure-Blood TLS 1.3 ingress verification (verified CA, SSR https:// origin, KV/R2/SQL, security)
+python3 tools/tls_probe.py
+
 # Multi-process 4-worker topology probe (bloodbal -> unix -> petard -> bloodkey, 12 probes)
 python3 tools/e2e_probe.py
 ```
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) — covering shipped **v0.2.1** (Direct Blood-to-Blood single binary, `petard v0.3.1` 21× Wasm microVM speedup, zero-copy `writev` reactor, and full security hardening) and upcoming **v0.3.0** (`bloodmist dev`, hot-swap deploys, OpenTelemetry, and TLS).
+See [ROADMAP.md](ROADMAP.md) — covering shipped **v0.5.0** (Direct Blood-to-Blood single binary uniting `bloodbal`, native TLS 1.3 `pkg/tls`, `petard`, `bloodkey`, `b4`, and `bloodrow`) and upcoming `bloodmist dev`, worker host bindings for R2/SQL, OpenTelemetry, and distributed topology parity.
 
 ## License
 

@@ -1,0 +1,302 @@
+/// Native pure-Blood TLS 1.3 termination adapter for `bloodmist` (`pkg/tls`, zero FFI, zero `unsafe`).
+///
+/// Uses Blood's sans-IO `tls.ServerHandshake` / `tls.Session` state machine directly inside
+/// `bloodmist`'s `std.sys.Poll` reactor:
+/// - Zeroizes raw PEM private key bytes immediately after constructing `tls.ServerIdentity`
+/// - Extracts leaf X.509 SAN DNS names for SNI selection
+/// - Negotiates ALPN `["http/1.1"]` over TLS 1.3
+/// - Bounds per-wake record decryption and handshake wire buffers against TLS flood DoS
+namespace bloodmist
+
+priv const TLS_MAX_PLAIN_CHUNK: u64 = 16_384u64
+priv const TLS_WIRE_RX_CAP: u64 = 262_144u64
+priv const TLS_MAX_RECORDS_PER_WAKE: u32 = 32u32
+
+priv linear enum SlotTls {
+    Plain
+    Handshaking { hs: tls.ServerHandshake }
+    Active { session: tls.Session }
+}
+
+priv linear struct TlsRuntime {
+    srv: Option<tls.TlsServer>
+    slots: Vec<SlotTls>
+}
+
+@derive(Copy)
+priv struct TlsStats {
+    enabled: bool
+    handshakes_completed: u64
+    handshakes_failed: u64
+}
+
+priv fn zeroize_vec_u8(mut v: Vec<u8>) {
+    for i in 0u64..v.len() {
+        v[i] = 0u8
+    }
+}
+
+priv fn extract_cert_dns_names(leaf_der: [u8]) -> Vec<str> {
+    let names: Vec<str> = []
+    let cert_res: Result<tls.Cert, tls.CertRejected> = try { .Ok(tls.Cert.parse(leaf_der)?) } catch { e => .Err(e) }
+    let .Ok(cert) = cert_res else { return names }
+    let .Some(san_span) = cert.san else { return names }
+    let s_off = san_span.off.to_u64()
+    let s_len = san_span.len.to_u64()
+    if s_off > leaf_der.len() || s_len > leaf_der.len() - s_off { return names }
+    let san_bytes = leaf_der[s_off..(s_off + s_len)]
+    let rd = tls.DerReader.new(san_bytes)
+    while !rd.done() {
+        let item_res: Result<tls.DerItem, tls.BadDer> = try { .Ok(rd.next(san_bytes)?) } catch { e => .Err(e) }
+        let .Ok(item) = item_res else { break }
+        let b_off = item.body.off.to_u64()
+        let b_len = item.body.len.to_u64()
+        if item.tag == 0x82u8 && b_off <= san_bytes.len() && b_len <= san_bytes.len() - b_off && b_len > 0u64 {
+            let dns = std.text.from_utf8_lossy(san_bytes[b_off..(b_off + b_len)])
+            if !dns.is_empty() { names.push(dns) }
+        }
+    }
+    names
+}
+
+priv fn load_tls_server(cert_path: str, key_path: str) -> tls.TlsServer needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cert_pem = std.sys.Fs.read(cert_path)?
+    let key_pem = std.sys.Fs.read(key_path)?
+    let chain = try { tls.cfg_chain_pem(cert_pem)? } catch {
+        err => {
+            zeroize_vec_u8(mut key_pem)
+            fail std.sys.io(.Invalid, "invalid TLS certificate PEM: $err")
+        }
+    }
+    let names: Vec<str> = if !chain.is_empty() { extract_cert_dns_names(chain[0].view_of()) } else { [] }
+    let ident_res: Result<tls.ServerIdentity, tls.ServerConfigError> = try {
+        .Ok(tls.ServerIdentity.from_pem(cert_pem, key_pem, move names)?)
+    } catch { err => .Err(err) }
+    zeroize_vec_u8(mut key_pem)
+    let ident = match move ident_res {
+        .Ok(id) => move id
+        .Err(err) => fail std.sys.io(.Invalid, "invalid TLS server identity: $err")
+    }
+    let idents = Vec.new_linear<tls.ServerIdentity>()
+    idents.push_linear(move ident)
+    let alpn: Vec<str> = ["http/1.1"]
+    let suites: Vec<tls.CipherSuite> = []
+    let cfg = tls.ServerConfig {
+        identities: move idents,
+        fallback: .Some(0u64),
+        alpn: move alpn,
+        suites: move suites,
+    }
+    try { tls.TlsServer.from_config(move cfg)? } catch {
+        err => fail std.sys.io(.Invalid, "TLS server init failed: $err")
+    }
+}
+
+priv fn tls_runtime_init(cert_path: str, key_path: str, max_slots: u64) -> TlsRuntime needs { std.sys.Fs } fails { std.sys.IoError } {
+    let srv: Option<tls.TlsServer> = if !cert_path.is_empty() && !key_path.is_empty() {
+        .Some(load_tls_server(cert_path, key_path)?)
+    } else {
+        .None
+    }
+    let slots = Vec.new_linear<SlotTls>()
+    slots.reserve(max_slots)
+    for _ in 0u64..max_slots {
+        slots.push_linear(SlotTls.Plain)
+    }
+    TlsRuntime {
+        srv: move srv,
+        slots: move slots,
+    }
+}
+
+priv fn slot_tls_close(move st: SlotTls, mut wire_tx: std.bytes.Bytes, graceful: bool) {
+    match move st {
+        .Plain => {}
+        .Handshaking { hs } => { let _ = hs.abort() }
+        .Active { session } => {
+            if graceful {
+                session.close_notify(mut wire_tx)
+            } else {
+                session.abort()
+            }
+        }
+    }
+}
+
+priv fn slot_tls_replace(mut st: SlotTls, move next: SlotTls, mut wire_tx: std.bytes.Bytes, graceful: bool) {
+    let old = std.mem.replace(mut st, move next)
+    slot_tls_close(move old, mut wire_tx, graceful)
+}
+
+priv fn tls_runtime_close(move rt: TlsRuntime) {
+    let TlsRuntime { srv, slots } = move rt
+    Vec.drain_with(move slots) { move st =>
+        let scratch = std.bytes.Bytes.new()
+        slot_tls_close(move st, mut scratch, false)
+    }
+    match move srv {
+        .Some(ts) => tls.TlsServer.close(move ts)
+        .None => {}
+    }
+}
+
+priv fn random_tls_seed32() -> Option<[u8; 32]> needs { std.sys.Random } {
+    let raw_res: Result<Vec<u8>, std.os.Errno> = try { .Ok(std.sys.Random.bytes(32u64)?) } catch { e => .Err(e) }
+    let .Ok(raw) = raw_res else { return .None }
+    if raw.len() != 32u64 { return .None }
+    let seed: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { seed[i] = raw[i] }
+    .Some(seed)
+}
+
+priv fn tls_start_slot(mut rt: TlsRuntime, s: u64, mut wire_tx: std.bytes.Bytes) -> bool needs { std.sys.Random } {
+    if s >= rt.slots.len() { return false }
+    let .Some(seed) = random_tls_seed32() else { return false }
+    let hs_opt: Option<tls.ServerHandshake> = match rt.srv {
+        .Some(ts) => .Some(ts.handshake(seed))
+        .None => .None
+    }
+    match move hs_opt {
+        .Some(hs) => {
+            slot_tls_replace(mut rt.slots[s], SlotTls.Handshaking { hs: move hs }, mut wire_tx, false)
+            true
+        }
+        .None => false
+    }
+}
+
+@derive(Copy, Eq)
+priv enum TlsHsStep {
+    NeedMore
+    Established
+    Failed
+}
+
+priv fn tls_step_handshake(
+    mut rt: TlsRuntime,
+    s: u64,
+    mut wire_rx: std.bytes.Bytes,
+    mut wire_tx: std.bytes.Bytes,
+) -> TlsHsStep {
+    if s >= rt.slots.len() { return .Failed }
+    if !(rt.slots[s] is .Handshaking { .. }) {
+        return if rt.slots[s] is .Active { .. } { .Established } else { .Failed }
+    }
+    let taken = std.mem.replace(mut rt.slots[s], SlotTls.Plain)
+    match move taken {
+        .Handshaking { hs } => {
+            let step_res: Result<tls.ServerProgress, tls.Error> = try {
+                .Ok(hs.step(mut wire_rx, mut wire_tx)?)
+            } catch { e => .Err(e) }
+            match move step_res {
+                .Ok(.NeedMore { hs: next_hs }) => {
+                    if wire_rx.len() > TLS_WIRE_RX_CAP {
+                        let _ = next_hs.abort()
+                        return .Failed
+                    }
+                    slot_tls_replace(mut rt.slots[s], SlotTls.Handshaking { hs: move next_hs }, mut wire_tx, false)
+                    .NeedMore
+                }
+                .Ok(.Established { session, .. }) => {
+                    slot_tls_replace(mut rt.slots[s], SlotTls.Active { session: move session }, mut wire_tx, false)
+                    .Established
+                }
+                .Err(_) => .Failed
+            }
+        }
+        other => {
+            slot_tls_replace(mut rt.slots[s], move other, mut wire_tx, false)
+            .Failed
+        }
+    }
+}
+
+priv fn tls_decrypt_records(
+    mut rt: TlsRuntime,
+    s: u64,
+    mut wire_rx: std.bytes.Bytes,
+    mut plain_dst: std.bytes.Bytes,
+    max_plain: u64,
+    mut wire_tx: std.bytes.Bytes,
+) -> (bool, bool, u64) {
+    if s >= rt.slots.len() || !(rt.slots[s] is .Active { .. }) {
+        return (false, false, 0u64)
+    }
+    let before = plain_dst.len()
+    let taken = std.mem.replace(mut rt.slots[s], SlotTls.Plain)
+    match move taken {
+        .Active { session } => {
+            let keep = true
+            let peer_eof = false
+            let opened_n = 0u32
+            while opened_n < TLS_MAX_RECORDS_PER_WAKE {
+                if wire_rx.is_empty() { break }
+                let open_res: Result<tls.Opened, tls.Error> = try {
+                    .Ok(session.open(mut wire_rx, mut plain_dst, mut wire_tx)?)
+                } catch { e => .Err(e) }
+                opened_n = opened_n + 1u32
+                match open_res {
+                    .Ok(.NeedMore) => break
+                    .Ok(.Data) => {}
+                    .Ok(.Handled) => {}
+                    .Ok(.PeerClosed) => { peer_eof = true; break }
+                    .Err(_) => { keep = false; break }
+                }
+                if plain_dst.len() > max_plain { break }
+            }
+            if !keep {
+                session.abort()
+                return (false, false, 0u64)
+            }
+            slot_tls_replace(mut rt.slots[s], SlotTls.Active { session: move session }, mut wire_tx, false)
+            (true, peer_eof, plain_dst.len() - before)
+        }
+        other => {
+            slot_tls_replace(mut rt.slots[s], move other, mut wire_tx, false)
+            (false, false, 0u64)
+        }
+    }
+}
+
+priv fn tls_seal_plain(
+    mut rt: TlsRuntime,
+    s: u64,
+    plain: [u8],
+    mut wire_tx: std.bytes.Bytes,
+) -> bool {
+    if plain.is_empty() { return true }
+    if s >= rt.slots.len() || !(rt.slots[s] is .Active { .. }) { return false }
+    let taken = std.mem.replace(mut rt.slots[s], SlotTls.Plain)
+    match move taken {
+        .Active { session } => {
+            let ok = true
+            let cur = 0u64
+            let total = plain.len()
+            while cur < total {
+                let rem = total - cur
+                let n = if rem > TLS_MAX_PLAIN_CHUNK { TLS_MAX_PLAIN_CHUNK } else { rem }
+                wire_tx.reserve(tls.sealed_len(n))
+                match session.seal(plain[cur..(cur + n)], mut wire_tx) {
+                    .Ok(_) => cur = cur + n
+                    .Err(_) => { ok = false; break }
+                }
+            }
+            if !ok {
+                session.abort()
+                return false
+            }
+            slot_tls_replace(mut rt.slots[s], SlotTls.Active { session: move session }, mut wire_tx, false)
+            true
+        }
+        other => {
+            slot_tls_replace(mut rt.slots[s], move other, mut wire_tx, false)
+            false
+        }
+    }
+}
+
+priv fn tls_reset_slot(mut rt: TlsRuntime, s: u64, mut wire_tx: std.bytes.Bytes, graceful: bool) {
+    if s < rt.slots.len() {
+        slot_tls_replace(mut rt.slots[s], SlotTls.Plain, mut wire_tx, graceful)
+    }
+}
