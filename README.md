@@ -5,7 +5,7 @@
 ![Bloodmist Live Edge Console](docs/screenshot.png)
 
 Supports **two deployment modes**:
-1. **Direct Blood-to-Blood Single Binary (`./target/bloodmist`, ~684 KB — ZERO inter-tier sockets!):** Embeds `bloodbal` (`v0.3.2` `pkg/h1`), `petard` (`v0.3.2` `DirectRuntime` HVF/KVM), and `bloodkey` (`v0.9.1` `pkg/store`) directly in one process on **Blood `0.0.26`** over a non-blocking `std.sys.Poll` Keep-Alive reactor with zero-copy `send_vectored2` (`writev`) and Slowloris header timeout protection (**`132 µs/req` / `7,593 req/s`** native microVM, **`351 µs/req` / `2,846 req/s`** Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!).
+1. **Direct Blood-to-Blood Single Binary (`./target/bloodmist`, ~5.3 MB — ZERO inter-tier sockets!):** Embeds `bloodbal` (`v0.3.2` `pkg/h1`), `petard` (`v0.3.2` `DirectRuntime` HVF/KVM), `bloodkey` (`v0.9.1` `pkg/store`), `b4` (`v0.2.0` `pkg/engine`), and `bloodrow` (`v0.1.1` `rowstore` pure-Blood SQLite 3) directly in one process on **Blood `0.0.26`** over a non-blocking `std.sys.Poll` Keep-Alive reactor with zero-copy `send_vectored2` (`writev`) and Slowloris header timeout protection (**`111 µs/req` / `9,039 req/s`** native microVM, **`340 µs/req` / `2,941 req/s`** Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!).
 2. **Multi-Process Distributed Topology (`./scripts/up.sh`):** Full `bloodbal` → Unix domain socket → `petard --workers 4` multi-process HVF/KVM pool → standalone `bloodkey` server (**48 concurrent mixed requests in `52.3 ms`** across 4 HVF workers) for multi-core / multi-node scaling.
 
 ```text
@@ -20,7 +20,9 @@ bloodmist (std.sys.Poll non-blocking reactor)
   │               ├── /go/*         -> shortener.wasm    (Blood-to-Wasm 201 -> 302)
   │               ├── /api/lua      -> hello.lua         (Lua microVM, isolated KV)
   │               └── /api/sha256   -> sha256.bin        (Bare-metal native C microVM)
-  └── State:    bloodkey/pkg/store (in-process Valkey store, petard:<app>: isolation)
+  ├── State:    bloodkey/pkg/store  (in-process Valkey store, petard:<app>: isolation)
+  ├── Objects:  b4/pkg/engine       (in-process S3/R2 object store at /r2/* & /v1/r2/stats)
+  └── SQL:      bloodrow/rowstore   (in-process pure-Blood SQLite 3 at /sql/databases/* & /v1/sql/stats)
 ```
 
 ## Components
@@ -30,6 +32,8 @@ bloodmist (std.sys.Poll non-blocking reactor)
 | **Edge Proxy** | [`bloodbal`](https://github.com/mcroydon/bloodbal) | Front-door HTTP/1.1 reverse proxy forwarding over Unix domain sockets with active `/health` checks |
 | **MicroVM Compute** | [`petard`](https://github.com/mcroydon/petard) | OS-less Apple Silicon HVF / Linux KVM nano-VMM running multi-process worker pools (`--workers 4`) |
 | **State / KV** | [`bloodkey`](https://github.com/mcroydon/bloodkey) | High-throughput Valkey/Redis-compatible store with automatic per-worker namespace isolation |
+| **Object Store** | [`b4`](https://github.com/mcroydon/b4) | Pure-Blood S3/R2 object store (embedded zero-socket or scaled out to `4+2` Reed-Solomon daemons) |
+| **Serverless SQL** | [`bloodrow`](https://github.com/mcroydon/bloodrow) | Pure-Blood zero-FFI SQLite 3 engine (embedded zero-socket or scaled out via `bloodpact` + `b4`) |
 | **Web Frontend & Edge Protocol** | [`blood-web`](https://github.com/anomalyco/blood-web) | SSR HTML, zero-JS Tier 0 pages, zero-import `wasm32` interactive islands, and native `WorkerReq`/`WorkerAction` edge routing |
 
 ## Quickstart
@@ -81,7 +85,7 @@ curl http://127.0.0.1:8080/v1/metrics
 ## End-to-End Verification
 
 ```sh
-# Direct Blood-to-Blood single-binary probe, security checks + Keep-Alive benchmark (19 probes)
+# Direct Blood-to-Blood single-binary probe, security checks + Keep-Alive benchmark (21 probes)
 python3 tools/direct_probe.py
 
 # Multi-process 4-worker topology probe (bloodbal -> unix -> petard -> bloodkey, 12 probes)

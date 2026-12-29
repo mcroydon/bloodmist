@@ -9,6 +9,16 @@ Lock {
       path: "pkg/abi"
     }
     LockedDep {
+      name: "bsqlite"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:bfa154fc1d93e5fe45e89a6c3e4e7de5e4746764765cc8b4b2e58fea6792392b"
+      path: "pkg/bsqlite"
+      caps: [.Clock, .Fs, .Stdio]
+    }
+    LockedDep {
       name: "chunk"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
@@ -104,6 +114,24 @@ Lock {
       hash: "blake3:e199e6b434c47ffa8dc9690aff1bdae091850a39348de0abe82ff8f755b63077"
       path: "pkg/policy"
       deps: ["abi"]
+    }
+    LockedDep {
+      name: "rowproto"
+      url: "https://github.com/mcroydon/bloodrow.git"
+      version: "0.1.1"
+      commit: "0bea0c55c9db8b4cc938903e221b1f775792dc43"
+      hash: "blake3:16b429b1790e7846dce26c9fef8eec07f4217e549c51911adb787a1e86d74384"
+      path: "pkg/proto"
+    }
+    LockedDep {
+      name: "rowstore"
+      url: "https://github.com/mcroydon/bloodrow.git"
+      version: "0.1.1"
+      commit: "0bea0c55c9db8b4cc938903e221b1f775792dc43"
+      hash: "blake3:e942b04fb2757cf063f9d6f074ea1f19b53fe7b17cc365902cd284f42aa11c6e"
+      path: "pkg/engine"
+      deps: ["bsqlite", "rowproto"]
+      caps: [.Clock, .Fs, .Net, .Random, .Stdio]
     }
     LockedDep {
       name: "rs"

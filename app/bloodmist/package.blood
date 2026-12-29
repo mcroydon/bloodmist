@@ -5,9 +5,10 @@
 ///   - `petard` (`pkg/daemon` + `pkg/hv`): Apple Silicon HVF / Linux KVM sub-ms microVM runtime
 ///   - `bloodkey` (`pkg/store`): in-process Valkey data store (zero TCP/RESP2 hops!)
 ///   - `b4` (`pkg/engine`): in-process S3/R2 object store (zero TCP/HTTP hops!)
+///   - `bloodrow` (`pkg/engine` -> `rowstore`): in-process pure-Blood SQLite 3 database engine (zero sockets!)
 Package {
     name: "bloodmist"
-    version: "0.3.0"
+    version: "0.4.0"
     src: "."
     entry: "bloodmist.main"
     deps: [
@@ -91,6 +92,24 @@ Package {
                 path: "pkg/engine"
             }
             caps: [.Clock, .Fs, .Net]
+        }
+        Dep {
+            name: "rowproto"
+            source: .Git {
+                url: "https://github.com/mcroydon/bloodrow.git"
+                rev: "0bea0c55c9db8b4cc938903e221b1f775792dc43"
+                path: "pkg/proto"
+            }
+            caps: []
+        }
+        Dep {
+            name: "rowstore"
+            source: .Git {
+                url: "https://github.com/mcroydon/bloodrow.git"
+                rev: "0bea0c55c9db8b4cc938903e221b1f775792dc43"
+                path: "pkg/engine"
+            }
+            caps: [.Clock, .Fs, .Net, .Random, .Stdio]
         }
     ]
 }

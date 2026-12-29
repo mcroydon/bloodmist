@@ -12,5 +12,6 @@ Workspace {
         Grant { via: ["daemon", "petard"], caps: [.Clock, .Net, .Random], allow_ffi: true }
         Grant { via: ["daemon", "snapshot"], allow_ffi: true }
         Grant { via: ["daemon", "kvclient"], caps: [.Net] }
+        Grant { via: ["rowstore", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
     ]
 }

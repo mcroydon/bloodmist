@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -46,8 +47,9 @@ def main():
 
     port = free_port()
     r2_tmp = tempfile.mkdtemp(prefix="bloodmist_r2_")
+    sql_tmp = tempfile.mkdtemp(prefix="bloodmist_sql_")
     proc = subprocess.Popen(
-        [BLOODMIST_BIN, "--config", WORKERS_TOML, "--bind", "127.0.0.1", "--port", str(port), "--r2-data", r2_tmp],
+        [BLOODMIST_BIN, "--config", WORKERS_TOML, "--bind", "127.0.0.1", "--port", str(port), "--r2-data", r2_tmp, "--sql-data", sql_tmp],
         cwd=ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -178,6 +180,40 @@ def main():
                 f"stats={jr2} etag={h_put.get('etag')}",
             )
 
+            # Embedded zero-socket `bloodrow` pure-Blood SQLite 3 CRUD, export & C sqlite3 interop
+            st_sdb, _, _ = req(ka, "POST", "/sql/databases", body=b'{"name":"edgeapp"}')
+            st_sm, _, b_sm = req(ka, "POST", "/sql/databases/edgeapp/migrate", body=json.dumps({
+                "name": "001_notes",
+                "sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+            }).encode())
+            st_si, _, _ = req(ka, "POST", "/sql/databases/edgeapp/query", body=json.dumps({
+                "sql": "INSERT INTO notes (body) VALUES (?)",
+                "params": ["zero-socket-bloodrow"],
+            }).encode())
+            st_sq, _, b_sq = req(ka, "POST", "/sql/databases/edgeapp/query", body=b'{"sql":"SELECT id, body FROM notes"}')
+            jsq = json.loads(b_sq)
+            st_se, _, b_se = req(ka, "GET", "/sql/databases/edgeapp/export")
+            st_ss, _, b_ss = req(ka, "GET", "/v1/sql/stats")
+            jss = json.loads(b_ss)
+            c_rows = []
+            if st_se == 200 and b_se[:16] == b"SQLite format 3\x00":
+                exp_p = os.path.join(sql_tmp, "exported.sqlite")
+                with open(exp_p, "wb") as f:
+                    f.write(b_se)
+                c_con = sqlite3.connect(exp_p)
+                try:
+                    c_rows = c_con.execute("SELECT id, body FROM notes").fetchall()
+                finally:
+                    c_con.close()
+            check(
+                "direct:embedded_bloodrow_sql_zero_socket_and_sqlite3",
+                st_sdb == 201 and st_sm == 200 and json.loads(b_sm).get("applied") is True
+                and st_si == 200 and st_sq == 200 and jsq.get("rows") == [{"id": 1, "body": "zero-socket-bloodrow"}]
+                and c_rows == [(1, "zero-socket-bloodrow")]
+                and st_ss == 200 and jss.get("backend") == "bloodrow-embedded" and jss.get("databases") == 1,
+                f"stats={jss} c_sqlite3_rows={c_rows}",
+            )
+
             # Adversarial security regression checks
             # 1. JSON injection via /edge/ping query string
             st_j1, _, b_j1 = req(ka, "GET", '/edge/ping?a="},"pwned":true,"x":"')
@@ -283,6 +319,7 @@ def main():
         except Exception:
             proc.kill()
         shutil.rmtree(r2_tmp, ignore_errors=True)
+        shutil.rmtree(sql_tmp, ignore_errors=True)
 
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)

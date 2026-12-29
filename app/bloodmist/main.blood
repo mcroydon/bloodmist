@@ -10,7 +10,7 @@
 ///     -> bloodkey `store.Store` (in-process Valkey data store with `petard:<app>:` isolation)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.3.0"
+priv const BLOODMIST_VERSION: str = "0.4.0"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
@@ -257,6 +257,136 @@ priv fn handle_embedded_r2(
     json_resp(405u32, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n")
 }
 
+priv fn parse_json_str_field(body: [u8], key: str) -> Option<str> {
+    let cur = std.json.Cursor.new(body)
+    try {
+        if !(cur.kind()? is .Object) { return .None }
+        while cur.next_field()? is .Some(f) {
+            if std.text.from_utf8_lossy(f.key_raw) == key && (f.value.kind()? is .Str) {
+                return .Some(f.value.as_str()?)
+            }
+        }
+        .None
+    } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn map_sql_err(err: rowstore.Error) -> daemon.DirectResponse {
+    match err {
+        .InvalidDbName => json_resp(400u32, "400 Bad Request", "{\"error\":\"invalid_db_name\"}\n")
+        .InvalidSnapshotId => json_resp(400u32, "400 Bad Request", "{\"error\":\"invalid_snapshot_id\"}\n")
+        .DbAlreadyExists => json_resp(409u32, "409 Conflict", "{\"error\":\"db_already_exists\"}\n")
+        .DbNotFound => json_resp(404u32, "404 Not Found", "{\"error\":\"db_not_found\"}\n")
+        .BlockedSql => json_resp(403u32, "403 Forbidden", "{\"error\":\"blocked_sql\"}\n")
+        .ReadOnlyReplica => json_resp(403u32, "403 Forbidden", "{\"error\":\"readonly_replica\"}\n")
+        .SqlError => json_resp(400u32, "400 Bad Request", "{\"error\":\"sql_error\"}\n")
+        .BookmarkNotReached => json_resp(503u32, "503 Service Unavailable", "{\"error\":\"bookmark_not_reached\"}\n")
+        .ReplicationConflict => json_resp(409u32, "409 Conflict", "{\"error\":\"replication_conflict\"}\n")
+        .SnapshotNotFound => json_resp(404u32, "404 Not Found", "{\"error\":\"snapshot_not_found\"}\n")
+        .IoError => json_resp(500u32, "500 Internal Server Error", "{\"error\":\"io_error\"}\n")
+    }
+}
+
+priv fn encode_sql_db_json(d: rowstore.DbInfo) -> str {
+    "{\"name\":\"${rowproto.json_escape(d.name)}\",\"seq\":${d.seq},\"bookmark\":\"${rowproto.format_bookmark(d.name, d.seq)}\",\"size_bytes\":${d.size_bytes}}"
+}
+
+priv fn handle_embedded_sql(
+    mut sql_store: rowstore.RowStore
+    method: str
+    req_path: str
+    body: [u8]
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } {
+    if req_path == "/sql/databases" || req_path == "/sql/databases/" {
+        if method == "GET" {
+            let list = sql_store.list_dbs()
+            let arr = ""
+            for i in 0u64..list.len() {
+                if i > 0u64 { arr = "${arr}," }
+                arr = "${arr}${encode_sql_db_json(list[i])}"
+            }
+            return json_resp(200u32, "200 OK", "{\"backend\":\"bloodrow-embedded\",\"databases\":[${arr}]}\n")
+        }
+        if method == "POST" {
+            let name = match parse_json_str_field(body, "name") { .Some(v) => v, .None => "" }
+            let info = try { sql_store.create_db(name)? } catch { e => return map_sql_err(e) }
+            return json_resp(201u32, "201 Created", "{\"ok\":true,\"database\":${encode_sql_db_json(info)}}\n")
+        }
+        return json_resp(405u32, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n")
+    }
+
+    if req_path.starts_with("/sql/databases/") {
+        let pb = std.bytes.of_str(req_path)
+        let rest = std.text.from_utf8_lossy(pb[15u64..pb.len()])
+        let segs = rest.split("/")
+        let db = if !segs.is_empty() { segs[0] } else { "" }
+        let action = if segs.len() > 1u64 { segs[1] } else { "" }
+
+        if action.is_empty() {
+            if method == "GET" {
+                let info = try { sql_store.db_info(db)? } catch { e => return map_sql_err(e) }
+                return json_resp(200u32, "200 OK", "{\"ok\":true,\"database\":${encode_sql_db_json(info)}}\n")
+            }
+            if method == "DELETE" {
+                try { sql_store.drop_db(db)? } catch { e => return map_sql_err(e) }
+                return json_resp(200u32, "200 OK", "{\"ok\":true,\"dropped\":\"${rowproto.json_escape(db)}\"}\n")
+            }
+            return json_resp(405u32, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n")
+        }
+
+        if action == "query" && method == "POST" {
+            let qreq = try { rowproto.parse_query_request_json(body)? } catch {
+                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements => {
+                    return json_resp(400u32, "400 Bad Request", "{\"error\":\"invalid_query\"}\n")
+                }
+            }
+            let res = try { sql_store.query(db, qreq)? } catch { e => return map_sql_err(e) }
+            return json_resp(200u32, "200 OK", "${rowproto.encode_query_result_json(res)}\n")
+        }
+
+        if action == "batch" && method == "POST" {
+            let stmts = try { rowproto.parse_batch_request_json(body)? } catch {
+                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements => {
+                    return json_resp(400u32, "400 Bad Request", "{\"error\":\"invalid_batch\"}\n")
+                }
+            }
+            let rlist = try { sql_store.batch(db, stmts)? } catch { e => return map_sql_err(e) }
+            let arr = ""
+            for i in 0u64..rlist.len() {
+                if i > 0u64 { arr = "${arr}," }
+                arr = "${arr}${rowproto.encode_query_result_json(rlist[i])}"
+            }
+            return json_resp(200u32, "200 OK", "{\"ok\":true,\"results\":[${arr}]}\n")
+        }
+
+        if action == "migrate" && method == "POST" {
+            let mname = match parse_json_str_field(body, "name") { .Some(v) => v, .None => "" }
+            let msql = match parse_json_str_field(body, "sql") { .Some(v) => v, .None => "" }
+            if mname.is_empty() || msql.is_empty() {
+                return json_resp(400u32, "400 Bad Request", "{\"error\":\"invalid_migration\"}\n")
+            }
+            let applied = try { sql_store.apply_migration(db, mname, msql)? } catch { e => return map_sql_err(e) }
+            let af = if applied { "true" } else { "false" }
+            return json_resp(200u32, "200 OK", "{\"ok\":true,\"name\":\"${rowproto.json_escape(mname)}\",\"applied\":${af}}\n")
+        }
+
+        if action == "export" && method == "GET" {
+            let bytes = try { sql_store.export_db_bytes(db)? } catch { e => return map_sql_err(e) }
+            let blen = bytes.len()
+            return daemon.DirectResponse {
+                status_code: 200u32,
+                status_line: "200 OK",
+                content_type: "application/vnd.sqlite3",
+                extra_headers: "X-Bloodmist-Mode: direct\r\n",
+                body: bytes,
+                content_length: blen,
+                is_head: false,
+            }
+        }
+    }
+
+    json_resp(404u32, "404 Not Found", "{\"error\":\"sql_route_not_found\"}\n")
+}
+
 /// Attempts to parse and serve one complete HTTP/1.1 request from `rx`.
 /// Returns: `0` = need more bytes, `1` = served & keep-alive, `2` = close connection.
 priv fn try_serve_one(
@@ -267,6 +397,7 @@ priv fn try_serve_one(
     mut rt: daemon.DirectRuntime
     bk_store: std.sync.Mutex<store.Store>
     mut r2_store: engine.B4Store
+    mut sql_store: rowstore.RowStore
 ) -> u8 needs {
     hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random
 } {
@@ -393,6 +524,19 @@ priv fn try_serve_one(
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
+    // Built-in embedded `bloodrow` SQLite 3 telemetry & zero-socket SQL endpoints
+    if method == "GET" && req_path == "/v1/sql/stats" {
+        let st = sql_store.stats()
+        let j = "{\"backend\":\"bloodrow-embedded\",\"mode\":\"direct\",\"databases\":${st.databases},\"queries_total\":${st.queries_total},\"writes_total\":${st.writes_total},\"snapshots_total\":${st.snapshots_total}}\n"
+        let sent_ok = send_direct_resp(raw_fd, json_resp(200u32, "200 OK", j), keep_alive)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+    if req_path == "/sql/databases" || req_path.starts_with("/sql/databases/") {
+        let resp = handle_embedded_sql(mut sql_store, method, req_path, body)
+        let sent_ok = send_direct_resp(raw_fd, resp, keep_alive)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+
     // Direct Blood-to-Blood dispatch:
     //   bloodbal/h1 -> petard DirectRuntime (HVF/KVM) -> bloodkey store.Store!
     let dreq = daemon.DirectRequest {
@@ -436,9 +580,22 @@ priv fn try_serve_one(
     if sent_ok && keep_alive { 1u8 } else { 2u8 }
 }
 
-priv fn run_direct(config_path: str, bind_override: str, port_override: Option<u16>, r2_dir: str) -> u8 needs {
+priv struct DirectOpts {
+    config_path: str
+    bind_override: str
+    port_override: Option<u16>
+    r2_dir: str
+    sql_dir: str
+}
+
+priv fn run_direct(opts: DirectOpts) -> u8 needs {
     hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio
 } {
+    let config_path = opts.config_path
+    let bind_override = opts.bind_override
+    let port_override = opts.port_override
+    let r2_dir = opts.r2_dir
+    let sql_dir = opts.sql_dir
     let text = try {
         std.sys.Fs.read_text(config_path)?
     } catch {
@@ -516,11 +673,12 @@ priv fn run_direct(config_path: str, bind_override: str, port_override: Option<u
         std.sys.IoError { .. } => false
     }
 
-    // 3. Embedded `bloodkey` Valkey Store + `b4` R2 Object Store (zero TCP / zero sockets!)
+    // 3. Embedded `bloodkey` Valkey Store + `b4` R2 Object Store + `bloodrow` SQLite Store (zero sockets!)
     let bk_store = std.sync.Mutex.new(store.Store.new(16u32))
     let r2_store = engine.B4Store.open(chunk.Config { data_dir: r2_dir.clone(), data_shards: 1u32, parity_shards: 0u32, storage_nodes: [] }, [])
+    let sql_store = rowstore.RowStore.open(rowstore.Config.local(sql_dir))
 
-    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store + b4/engine) listening on http://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
+    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store + b4/engine + bloodrow/rowstore) listening on http://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(banner))?; true } catch { std.sys.IoError { .. } => false }
 
     let slots = Vec.with_capacity<ClientSlot>(MAX_CLIENTS)
@@ -608,7 +766,7 @@ priv fn run_direct(config_path: str, bind_override: str, port_override: Option<u
                 // Serve all complete pipelined/keep-alive requests buffered in `slots[si].rx`
                 let close_after = false
                 while !close_after {
-                    let st = try_serve_one(rfd, mut slots[si].rx, h1_limits, mut scratch_headers, mut rt, bk_store, mut r2_store)
+                    let st = try_serve_one(rfd, mut slots[si].rx, h1_limits, mut scratch_headers, mut rt, bk_store, mut r2_store, mut sql_store)
                     if st == 0u8 { break }
                     else if st == 1u8 { slots[si].last_active_ms = now_ms }
                     else { close_after = true }
@@ -648,6 +806,7 @@ pub fn main() -> u8 {
         let bind = ""
         let port_opt: Option<u16> = .None
         let r2_dir = ".bloodmist_r2"
+        let sql_dir = ".bloodmist_sql"
 
         let i: u64 = 0u64
         while i < args.len() {
@@ -664,8 +823,11 @@ pub fn main() -> u8 {
             } else if a == "--r2-data" && i + 1u64 < args.len() {
                 r2_dir = args[i + 1u64].clone()
                 i = i + 2u64
+            } else if a == "--sql-data" && i + 1u64 < args.len() {
+                sql_dir = args[i + 1u64].clone()
+                i = i + 2u64
             } else if a == "--help" || a == "-h" {
-                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Cloudflare Workers + KV + R2 Host\nUsage: bloodmist [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2]\n"
+                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Workers + KV + Object Store + SQLite Host\nUsage: bloodmist [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2] [--sql-data .bloodmist_sql]\n"
                 let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))?; true } catch { std.sys.IoError { .. } => false }
                 return 0u8
             } else {
@@ -673,6 +835,6 @@ pub fn main() -> u8 {
             }
         }
 
-        run_direct(config_path, bind, port_opt, r2_dir)
+        run_direct(DirectOpts { config_path, bind_override: bind, port_override: port_opt, r2_dir, sql_dir })
     }
 }
