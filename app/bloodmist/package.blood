@@ -8,7 +8,7 @@
 ///   - `bloodrow` (`pkg/engine` -> `rowstore`): in-process pure-Blood SQLite 3 database engine (zero sockets!)
 Package {
     name: "bloodmist"
-    version: "0.5.4"
+    version: "0.5.5"
     src: "."
     entry: "bloodmist.main"
     deps: [
@@ -44,15 +44,23 @@ Package {
             name: "abi"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "0def65c3ece0f1c5ade93a8053f69169661c830b"
+                rev: "f5baf44ee7d09fa0b7fdf3b523aae320e43202b8"
                 path: "pkg/abi"
+            }
+        }
+        Dep {
+            name: "policy"
+            source: .Git {
+                url: "https://github.com/mcroydon/petard.git"
+                rev: "f5baf44ee7d09fa0b7fdf3b523aae320e43202b8"
+                path: "pkg/policy"
             }
         }
         Dep {
             name: "hv"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "0def65c3ece0f1c5ade93a8053f69169661c830b"
+                rev: "f5baf44ee7d09fa0b7fdf3b523aae320e43202b8"
                 path: "pkg/hv"
             }
             allow_ffi: true
@@ -61,7 +69,7 @@ Package {
             name: "daemon"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "0def65c3ece0f1c5ade93a8053f69169661c830b"
+                rev: "f5baf44ee7d09fa0b7fdf3b523aae320e43202b8"
                 path: "pkg/daemon"
             }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

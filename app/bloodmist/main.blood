@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.4"
+priv const BLOODMIST_VERSION: str = "0.5.5"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
@@ -518,6 +518,7 @@ priv fn try_serve_one(
     r2_store: std.sync.Mutex<engine.B4Store>
     mut sql_store: rowstore.RowStore
     d1_compat: bool
+    deploy_cfg: DeployConfig
     tls_stats: TlsStats
     mut otel_rt: OtelRuntime
     now_ms: u64
@@ -737,6 +738,31 @@ priv fn try_serve_one(
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
+    // Live Deploy & Hot-Reload Control Plane (`POST /v1/apps`, `DELETE /v1/apps/<name>`, `POST /v1/reload`)
+    if method == "POST" && req_path == "/v1/apps" {
+        let resp = handle_deploy_upsert(mut rt, deploy_cfg, headers_block, body)
+        let sc = resp.status_code
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, sc, "deploy", now_ms)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+    if method == "DELETE" && req_path.starts_with("/v1/apps/") {
+        let pb = std.bytes.of_str(req_path)
+        let aname = std.text.from_utf8_lossy(pb[9u64..pb.len()])
+        let resp = handle_deploy_delete(mut rt, deploy_cfg, headers_block, aname)
+        let sc = resp.status_code
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, sc, "deploy", now_ms)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+    if method == "POST" && req_path == "/v1/reload" {
+        let resp = handle_deploy_reload(mut rt, deploy_cfg, headers_block)
+        let sc = resp.status_code
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, sc, "deploy", now_ms)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+
     // Direct Blood-to-Blood dispatch:
     //   bloodbal/h1 -> petard DirectRuntime (HVF/KVM) -> bloodkey store.Store!
     let dreq = daemon.DirectRequest {
@@ -848,6 +874,9 @@ priv struct DirectOpts {
     tls_key: str
     tls_handshake_timeout_ms: u64
     d1_compat: bool
+    dev_mode: bool
+    enable_deploy: bool
+    admin_token: str
 }
 
 priv fn run_direct(opts: DirectOpts) -> u8 needs {
@@ -963,13 +992,23 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     if d1_compat {
         seed_d1_demo_db(mut sql_store)
     }
+    let env_admin_tok = match std.sys.Env.var("BLOODMIST_ADMIN_TOKEN") { .Some(v) => v, .None => "" }
+    let eff_admin_tok = if !opts.admin_token.is_empty() { opts.admin_token.clone() } else { env_admin_tok }
+    let deploy_cfg = DeployConfig {
+        enabled: opts.enable_deploy || opts.dev_mode || !eff_admin_tok.is_empty(),
+        dev_mode: opts.dev_mode,
+        admin_token: eff_admin_tok,
+        config_path: config_path.clone(),
+    }
+    let dev_watcher = dev_watcher_init(opts.dev_mode, config_path, rt, std.sys.Clock.now() / 1_000_000u64)
     let tls_stats = TlsStats { enabled: tls_enabled, handshakes_completed: 0u64, handshakes_failed: 0u64 }
     let otel_rt = otel_from_env(BLOODMIST_VERSION)
 
     let scheme = if tls_enabled { "https" } else { "http" }
     let tls_tag = if tls_enabled { ", tls=1.3" } else { "" }
     let d1_tag = if d1_compat { ", d1_compat=v4" } else { "" }
-    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store + b4/engine + bloodrow/rowstore${tls_tag}${d1_tag}) listening on ${scheme}://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
+    let dev_tag = if opts.dev_mode { ", dev=hot-reload" } else if deploy_cfg.enabled { ", deploy=live" } else { "" }
+    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store + b4/engine + bloodrow/rowstore${tls_tag}${d1_tag}${dev_tag}) listening on ${scheme}://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(banner))?; true } catch { std.sys.IoError { .. } => false }
 
     let slots = Vec.with_capacity<ClientSlot>(MAX_CLIENTS)
@@ -988,6 +1027,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
             std.sys.IoError { .. } => false
         }
         let now_ms = std.sys.Clock.now() / 1_000_000u64
+        dev_watcher_poll(mut dev_watcher, mut rt, now_ms)
 
         for ei in 0u64..events.len() {
             let ev = events[ei]
@@ -1136,7 +1176,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                 let close_after = slots[si].close_after_flush
                 if !dead && !slots[si].tls_handshaking {
                     while !close_after {
-                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, r2_store, mut sql_store, d1_compat, tls_stats, mut otel_rt, now_ms)
+                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, r2_store, mut sql_store, d1_compat, deploy_cfg, tls_stats, mut otel_rt, now_ms)
                         if st == 0u8 { break }
                         else if st == 1u8 { slots[si].last_active_ms = now_ms }
                         else { close_after = true }
@@ -1201,8 +1241,16 @@ pub fn main() -> u8 {
         let tls_key = ""
         let tls_hs_timeout_ms = DEFAULT_TLS_HANDSHAKE_TIMEOUT_MS
         let d1_compat = false
+        let dev_mode = false
+        let enable_deploy = false
+        let admin_token = ""
 
         let i: u64 = 0u64
+        if args.len() > 0u64 && args[0u64] == "dev" {
+            dev_mode = true
+            enable_deploy = true
+            i = 1u64
+        }
         while i < args.len() {
             let a = args[i]
             if (a == "--config" || a == "-c") && i + 1u64 < args.len() {
@@ -1235,8 +1283,14 @@ pub fn main() -> u8 {
             } else if a == "--d1-compat" {
                 d1_compat = true
                 i = i + 1u64
+            } else if a == "--enable-deploy" {
+                enable_deploy = true
+                i = i + 1u64
+            } else if a == "--admin-token" && i + 1u64 < args.len() {
+                admin_token = args[i + 1u64].clone()
+                i = i + 2u64
             } else if a == "--help" || a == "-h" {
-                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Workers + KV + Object Store + SQLite Host\nUsage: bloodmist [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2] [--sql-data .bloodmist_sql] [--tls-cert cert.pem --tls-key key.pem] [--tls-handshake-timeout-ms 10000] [--d1-compat]\n"
+                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Workers + KV + Object Store + SQLite Host\nUsage: bloodmist [dev] [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2] [--sql-data .bloodmist_sql] [--tls-cert cert.pem --tls-key key.pem] [--tls-handshake-timeout-ms 10000] [--d1-compat] [--enable-deploy] [--admin-token TOK]\n"
                 let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))?; true } catch { std.sys.IoError { .. } => false }
                 return 0u8
             } else {
@@ -1254,6 +1308,9 @@ pub fn main() -> u8 {
             tls_key,
             tls_handshake_timeout_ms: tls_hs_timeout_ms,
             d1_compat,
+            dev_mode,
+            enable_deploy,
+            admin_token,
         })
     }
 }

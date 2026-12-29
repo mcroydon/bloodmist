@@ -1,0 +1,377 @@
+/// Zero-Downtime Live Deploy API (`POST /v1/apps`, `DELETE /v1/apps/<name>`, `POST /v1/reload`)
+/// and `bloodmist dev` pure-Blood BLAKE3 file-hash hot-reload watcher (`0 unsafe`, zero FFI).
+namespace bloodmist
+
+priv struct DeployConfig {
+    enabled: bool
+    dev_mode: bool
+    admin_token: str
+    config_path: str
+}
+
+priv struct WatchedEntry {
+    app_name: str
+    path: str
+    digest: str
+}
+
+priv struct DevWatcher {
+    active: bool
+    config_path: str
+    config_digest: str
+    entries: Vec<WatchedEntry>
+    reloads_total: u64
+    next_poll_ms: u64
+}
+
+priv fn is_valid_app_name(name: str) -> bool {
+    let b = std.bytes.of_str(name)
+    if b.is_empty() || b.len() > 64u64 { return false }
+    for i in 0u64..b.len() {
+        let c = b[i]
+        let ok = (c >= 97u8 && c <= 122u8)
+            || (c >= 65u8 && c <= 90u8)
+            || (c >= 48u8 && c <= 57u8)
+            || c == 45u8 || c == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_valid_route_prefix(route: str) -> bool {
+    let b = std.bytes.of_str(route)
+    if b.is_empty() || b.len() > 256u64 || b[0u64] != 47u8 { return false }
+    for i in 0u64..b.len() {
+        let c = b[i]
+        if c < 33u8 || c > 126u8 { return false }
+        if c == 46u8 && i + 1u64 < b.len() && b[i + 1u64] == 46u8 { return false }
+    }
+    true
+}
+
+priv fn extract_bearer_from_headers(headers_block: str) -> str {
+    let lines = headers_block.split("\n")
+    for i in 0u64..lines.len() {
+        let lb = std.bytes.of_str(lines[i])
+        let col: Option<u64> = for k in 0u64..lb.len() {
+            if lb[k] == 58u8 { break .Some(k) }
+        } else { .None }
+        if col is .Some(ci) {
+            let k_raw = std.text.from_utf8_lossy(lb[0u64..ci]).trim()
+            if k_raw == "authorization" || k_raw == "Authorization" || k_raw == "AUTHORIZATION" {
+                let v = std.text.from_utf8_lossy(lb[(ci + 1u64)..lb.len()]).trim()
+                if v.starts_with("Bearer ") || v.starts_with("bearer ") {
+                    let vb = std.bytes.of_str(v)
+                    return std.text.from_utf8_lossy(vb[7u64..vb.len()]).trim()
+                }
+                return v
+            }
+        }
+    }
+    ""
+}
+
+priv fn check_deploy_auth(cfg: DeployConfig, headers_block: str) -> Option<daemon.DirectResponse> {
+    if !cfg.enabled && !cfg.dev_mode {
+        return .Some(json_resp(403u32, "403 Forbidden", "{\"ok\":false,\"error\":\"deploy_disabled\",\"message\":\"Start bloodmist with --enable-deploy, --admin-token, or bloodmist dev to use live deploy endpoints.\"}\n"))
+    }
+    if !cfg.admin_token.is_empty() {
+        let supplied = extract_bearer_from_headers(headers_block)
+        if !rowproto.ct_eq_str(cfg.admin_token, supplied) {
+            return .Some(json_resp(401u32, "401 Unauthorized", "{\"ok\":false,\"error\":\"unauthorized\",\"message\":\"Missing or invalid Authorization Bearer token.\"}\n"))
+        }
+    }
+    .None
+}
+
+priv struct DeployPayload {
+    name: str
+    kind: str
+    route: str
+    host: str
+    code: str
+    code_b64: str
+    src_path: str
+    allow_kv: bool
+    allow_r2: bool
+    allow_sql: bool
+    allow_clock: bool
+    allow_random: bool
+    timeout_ms: u64
+    rate_limit_rpm: u64
+    crons: Vec<str>
+    queues: Vec<str>
+}
+
+priv fn parse_deploy_payload(body: [u8]) -> Option<DeployPayload> {
+    let cur = std.json.Cursor.new(body)
+    let p = DeployPayload {
+        name: "",
+        kind: "lua",
+        route: "",
+        host: "",
+        code: "",
+        code_b64: "",
+        src_path: "",
+        allow_kv: true,
+        allow_r2: false,
+        allow_sql: false,
+        allow_clock: true,
+        allow_random: false,
+        timeout_ms: 250u64,
+        rate_limit_rpm: 0u64,
+        crons: [],
+        queues: [],
+    }
+    let ok = try {
+        if !(cur.kind()? is .Object) { return .None }
+        while cur.next_field()? is .Some(f) {
+            let fk = std.text.from_utf8_lossy(f.key_raw)
+            let vk = f.value.kind()?
+            if fk == "name" && (vk is .Str) { p.name = f.value.as_str()? }
+            else if fk == "kind" && (vk is .Str) { p.kind = f.value.as_str()? }
+            else if fk == "route" && (vk is .Str) { p.route = f.value.as_str()? }
+            else if fk == "host" && (vk is .Str) { p.host = f.value.as_str()? }
+            else if fk == "code" && (vk is .Str) { p.code = f.value.as_str()? }
+            else if fk == "code_b64" && (vk is .Str) { p.code_b64 = f.value.as_str()? }
+            else if fk == "src" && (vk is .Str) { p.src_path = f.value.as_str()? }
+            else if fk == "allow_kv" && (vk is .Bool) { p.allow_kv = f.value.as_bool()? }
+            else if fk == "allow_r2" && (vk is .Bool) { p.allow_r2 = f.value.as_bool()? }
+            else if fk == "allow_sql" && (vk is .Bool) { p.allow_sql = f.value.as_bool()? }
+            else if fk == "allow_clock" && (vk is .Bool) { p.allow_clock = f.value.as_bool()? }
+            else if fk == "allow_random" && (vk is .Bool) { p.allow_random = f.value.as_bool()? }
+            else if fk == "timeout_ms" && (vk is .Number) {
+                let v = f.value.as_i64()?
+                if v > 0i64 && v <= 30_000i64 { p.timeout_ms = v.to_u64() }
+            } else if fk == "rate_limit_rpm" && (vk is .Number) {
+                let v = f.value.as_i64()?
+                if v >= 0i64 { p.rate_limit_rpm = v.to_u64() }
+            } else if fk == "crons" && (vk is .Array) {
+                let arr = f.value
+                while arr.next_elem()? is .Some(el) {
+                    if el.kind()? is .Str {
+                        let s = el.as_str()?.trim()
+                        if !s.is_empty() { p.crons.push(s) }
+                    }
+                }
+            } else if fk == "queues" && (vk is .Array) {
+                let arr = f.value
+                while arr.next_elem()? is .Some(el) {
+                    if el.kind()? is .Str {
+                        let s = el.as_str()?.trim()
+                        if !s.is_empty() { p.queues.push(s) }
+                    }
+                }
+            }
+        }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if !ok { return .None }
+    .Some(p)
+}
+
+priv fn handle_deploy_upsert(
+    mut rt: daemon.DirectRuntime,
+    cfg: DeployConfig,
+    headers_block: str,
+    body: [u8],
+) -> daemon.DirectResponse needs { hv.Sys, std.sys.Fs } {
+    if check_deploy_auth(cfg, headers_block) is .Some(err_r) { return err_r }
+    let .Some(dp) = parse_deploy_payload(body) else {
+        return json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid_json\",\"message\":\"Expected JSON object with name, kind (lua|wasm), route, and code/code_b64.\"}\n")
+    }
+    if !is_valid_app_name(dp.name) {
+        return json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid_app_name\",\"message\":\"App name must match ^[a-zA-Z0-9_-]{1,64}$.\"}\n")
+    }
+    if !dp.route.is_empty() && !is_valid_route_prefix(dp.route) {
+        return json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid_route\",\"message\":\"Route prefix must start with / and contain no '..'.\"}\n")
+    }
+    if dp.kind != "lua" && dp.kind != "wasm" {
+        return json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"unsupported_kind\",\"message\":\"Live deploy supports kind 'lua' or 'wasm'.\"}\n")
+    }
+
+    let payload_opt: Option<Vec<u8>> = if !dp.code_b64.is_empty() {
+        .Some(rowproto.base64_decode(dp.code_b64))
+    } else if !dp.code.is_empty() {
+        let cb = std.bytes.of_str(dp.code)
+        let v = Vec.with_capacity<u8>(cb.len())
+        for i in 0u64..cb.len() { v.push(cb[i]) }
+        .Some(move v)
+    } else if !dp.src_path.is_empty() {
+        .None
+    } else {
+        return json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"missing_code\",\"message\":\"Provide 'code', 'code_b64', or 'src'.\"}\n")
+    }
+
+    let payload_len: u64 = match payload_opt { .Some(ref_v) => ref_v.len(), .None => 0u64 }
+    let pol = policy.SandboxPolicy.default_strict()
+    pol.timeout_ms = dp.timeout_ms
+    pol.allow_kv = dp.allow_kv
+    pol.allow_r2 = dp.allow_r2
+    pol.allow_sql = dp.allow_sql
+    pol.allow_clock = dp.allow_clock
+    pol.allow_random = dp.allow_random
+
+    let spec = daemon.AppSpec {
+        name: dp.name.clone(),
+        kind: daemon.app_kind_from_str(dp.kind),
+        route_prefix: dp.route.clone(),
+        host_match: dp.host.clone(),
+        src_path: dp.src_path.clone(),
+        image_path: "",
+        assets_dir: "",
+        spa_fallback: false,
+        pol,
+        crons: dp.crons,
+        queues: dp.queues,
+        rate_limit_rpm: dp.rate_limit_rpm,
+    }
+
+    let replaced = try {
+        rt.upsert_app(spec, move payload_opt)?
+    } catch {
+        daemon.DirectError { detail } => {
+            return json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"deploy_failed\",\"message\":\"${rowproto.json_escape(detail)}\"}\n")
+        }
+    }
+    let action = if replaced { "updated" } else { "created" }
+    let sc = if replaced { 200u32 } else { 201u32 }
+    let sl = if replaced { "200 OK" } else { "201 Created" }
+    json_resp(sc, sl, "{\"ok\":true,\"action\":\"${action}\",\"name\":\"${rowproto.json_escape(dp.name)}\",\"kind\":\"${rowproto.json_escape(dp.kind)}\",\"route\":\"${rowproto.json_escape(dp.route)}\",\"bytes\":${payload_len},\"apps\":${rt.apps.len()}}\n")
+}
+
+priv fn handle_deploy_delete(
+    mut rt: daemon.DirectRuntime,
+    cfg: DeployConfig,
+    headers_block: str,
+    name: str,
+) -> daemon.DirectResponse needs { hv.Sys } {
+    if check_deploy_auth(cfg, headers_block) is .Some(err_r) { return err_r }
+    if !is_valid_app_name(name) {
+        return json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid_app_name\"}\n")
+    }
+    if rt.remove_app(name) {
+        json_resp(200u32, "200 OK", "{\"ok\":true,\"removed\":\"${rowproto.json_escape(name)}\",\"apps\":${rt.apps.len()}}\n")
+    } else {
+        json_resp(404u32, "404 Not Found", "{\"ok\":false,\"error\":\"app_not_found\"}\n")
+    }
+}
+
+priv fn reload_manifest_apps(mut rt: daemon.DirectRuntime, config_path: str) -> Result<u64, str> needs { hv.Sys, std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(config_path)? } catch {
+        std.sys.IoError { .. } => return .Err("cannot read manifest '${config_path}'")
+        std.Malformed { .. } => return .Err("invalid UTF-8 in '${config_path}'")
+    }
+    let mcfg = try { daemon.parse_manifest(text)? } catch {
+        daemon.ManifestError { detail } => return .Err(detail)
+    }
+    let count = 0u64
+    for i in 0u64..mcfg.apps.len() {
+        let up_res: Result<bool, daemon.DirectError> = try {
+            .Ok(rt.upsert_app(mcfg.apps[i], .None)?)
+        } catch { e => .Err(e) }
+        match up_res {
+            .Ok(_) => { count = count + 1u64 }
+            .Err(daemon.DirectError { detail }) => return .Err(detail)
+        }
+    }
+    .Ok(count)
+}
+
+priv fn handle_deploy_reload(
+    mut rt: daemon.DirectRuntime,
+    cfg: DeployConfig,
+    headers_block: str,
+) -> daemon.DirectResponse needs { hv.Sys, std.sys.Fs } {
+    if check_deploy_auth(cfg, headers_block) is .Some(err_r) { return err_r }
+    match reload_manifest_apps(mut rt, cfg.config_path) {
+        .Ok(n) => json_resp(200u32, "200 OK", "{\"ok\":true,\"reloaded\":${n},\"apps\":${rt.apps.len()}}\n")
+        .Err(msg) => json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"reload_failed\",\"message\":\"${rowproto.json_escape(msg)}\"}\n")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `bloodmist dev` Pure-Blood BLAKE3 File-Hash Hot-Reload Watcher
+// ---------------------------------------------------------------------------
+
+priv fn file_blake3_hex(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "" }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return "" }
+    rowproto.blake3_128_hex(bytes)
+}
+
+priv fn dev_watcher_init(active: bool, config_path: str, rt: daemon.DirectRuntime, now_ms: u64) -> DevWatcher needs { std.sys.Fs } {
+    if !active {
+        return DevWatcher { active: false, config_path: "", config_digest: "", entries: [], reloads_total: 0u64, next_poll_ms: 0u64 }
+    }
+    let entries: Vec<WatchedEntry> = []
+    for i in 0u64..rt.apps.len() {
+        let p = if !rt.apps[i].src_path.is_empty() {
+            rt.apps[i].src_path.clone()
+        } else if rt.apps[i].kind == .Native {
+            rt.apps[i].guest_image_path.clone()
+        } else {
+            ""
+        }
+        if !p.is_empty() {
+            let dig = file_blake3_hex(p)
+            entries.push(WatchedEntry { app_name: rt.apps[i].name.clone(), path: p, digest: dig })
+        }
+    }
+    DevWatcher {
+        active: true,
+        config_path: config_path.clone(),
+        config_digest: file_blake3_hex(config_path),
+        entries,
+        reloads_total: 0u64,
+        next_poll_ms: now_ms + 500u64,
+    }
+}
+
+priv fn dev_watcher_poll(mut w: DevWatcher, mut rt: daemon.DirectRuntime, now_ms: u64) needs { hv.Sys, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if !w.active || now_ms < w.next_poll_ms { return }
+    w.next_poll_ms = now_ms + 500u64
+
+    // 1. Check manifest (`workers.toml`) changes first.
+    let cur_cfg_dig = file_blake3_hex(w.config_path)
+    if !cur_cfg_dig.is_empty() && cur_cfg_dig != w.config_digest {
+        w.config_digest = cur_cfg_dig
+        let t0 = std.sys.Clock.now()
+        match reload_manifest_apps(mut rt, w.config_path) {
+            .Ok(n) => {
+                let dt_us = (std.sys.Clock.now() - t0) / 1000u64
+                w.reloads_total = w.reloads_total + 1u64
+                let refreshed = dev_watcher_init(true, w.config_path, rt, now_ms)
+                w.entries = refreshed.entries
+                std.sys.Stdio.eprintln("[bloodmist dev] reloaded manifest '${w.config_path}' (${n} apps) in ${dt_us}us")
+            }
+            .Err(msg) => {
+                std.sys.Stdio.eprintln("[bloodmist dev] manifest reload error: ${msg}")
+            }
+        }
+        return
+    }
+
+    // 2. Check individual watched worker files (`.lua`, `.wasm`, native binaries).
+    for i in 0u64..w.entries.len() {
+        let dig = file_blake3_hex(w.entries[i].path)
+        if !dig.is_empty() && dig != w.entries[i].digest {
+            w.entries[i].digest = dig
+            let t0 = std.sys.Clock.now()
+            let r: Result<bool, daemon.DirectError> = try {
+                .Ok(rt.reload_app_from_disk(w.entries[i].app_name)?)
+            } catch { e => .Err(e) }
+            match r {
+                .Ok(true) => {
+                    let dt_us = (std.sys.Clock.now() - t0) / 1000u64
+                    w.reloads_total = w.reloads_total + 1u64
+                    std.sys.Stdio.eprintln("[bloodmist dev] hot-reloaded '${w.entries[i].app_name}' (${w.entries[i].path}) in ${dt_us}us")
+                }
+                .Ok(false) => {}
+                .Err(daemon.DirectError { detail }) => {
+                    std.sys.Stdio.eprintln("[bloodmist dev] reload failed for '${w.entries[i].app_name}': ${detail}")
+                }
+            }
+        }
+    }
+}
