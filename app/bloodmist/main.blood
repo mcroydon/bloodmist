@@ -10,7 +10,7 @@
 ///     -> bloodkey `store.Store` (in-process Valkey data store with `petard:<app>:` isolation)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.2.2"
+priv const BLOODMIST_VERSION: str = "0.3.0"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
@@ -119,6 +119,144 @@ priv fn headers_to_block(buf: [u8], headers: [h1.Header]) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+priv fn json_resp(status_code: u32, status_line: str, json_str: str) -> daemon.DirectResponse {
+    let sb = std.bytes.of_str(json_str)
+    let bv = Vec.with_capacity<u8>(sb.len())
+    for i in 0u64..sb.len() { bv.push(sb[i]) }
+    daemon.DirectResponse {
+        status_code
+        status_line: status_line.clone()
+        content_type: "application/json"
+        extra_headers: "X-Bloodmist-Mode: direct\r\n"
+        body: move bv
+        content_length: sb.len()
+        is_head: false
+    }
+}
+
+priv fn handle_embedded_r2(
+    mut r2_store: engine.B4Store
+    method: str
+    req_path: str
+    body: [u8]
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    if req_path == "/r2" || req_path == "/r2/" {
+        if method != "GET" { return json_resp(405u32, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n") }
+        let bks = r2_store.list_buckets()
+        let arr = ""
+        for i in 0u64..bks.len() {
+            if i > 0u64 { arr = "${arr}," }
+            arr = "${arr}\"${bks[i].name}\""
+        }
+        return json_resp(200u32, "200 OK", "{\"backend\":\"b4-embedded\",\"buckets\":[${arr}]}\n")
+    }
+    let pb = std.bytes.of_str(req_path)
+    let rest = std.text.from_utf8_lossy(pb[4u64..pb.len()]) // after "/r2/"
+    let (bucket, key) = s3xml.route_s3_target("", "/${rest}", "")
+    if bucket.is_empty() {
+        return json_resp(400u32, "400 Bad Request", "{\"error\":\"invalid_r2_path\"}\n")
+    }
+    if key.is_empty() {
+        if method == "PUT" {
+            let cr_res: Result<bool, engine.Error> = try { r2_store.create_bucket(bucket)?; .Ok(true) } catch {
+                engine.Error.BucketAlreadyExists => .Ok(true)
+                e => .Err(e)
+            }
+            if cr_res is .Err(_) { return json_resp(400u32, "400 Bad Request", "{\"error\":\"bucket_create_failed\"}\n") }
+            return json_resp(200u32, "200 OK", "{\"ok\":true,\"bucket\":\"${bucket}\"}\n")
+        }
+        if method == "GET" {
+            let page_res: Result<meta.ListPage, engine.Error> = try {
+                .Ok(r2_store.list_objects(meta.ListQuery { bucket: bucket.clone(), prefix: "", delimiter: "", start_after: "", max_keys: 1000u64 })?)
+            } catch { e => .Err(e) }
+            return match page_res {
+                .Ok(pg) => {
+                    let arr = ""
+                    for i in 0u64..pg.contents.len() {
+                        if i > 0u64 { arr = "${arr}," }
+                        let o = pg.contents[i]
+                        arr = "${arr}{\"key\":\"${o.key}\",\"size\":${o.size},\"etag\":\"${o.etag}\"}"
+                    }
+                    json_resp(200u32, "200 OK", "{\"bucket\":\"${bucket}\",\"objects\":[${arr}]}\n")
+                }
+                .Err(_) => json_resp(404u32, "404 Not Found", "{\"error\":\"no_such_bucket\"}\n")
+            }
+        }
+        if method == "DELETE" {
+            let del_res: Result<bool, engine.Error> = try { r2_store.delete_bucket(bucket)?; .Ok(true) } catch { e => .Err(e) }
+            if del_res is .Err(_) { return json_resp(409u32, "409 Conflict", "{\"error\":\"bucket_delete_failed\"}\n") }
+            return daemon.DirectResponse {
+                status_code: 204u32, status_line: "204 No Content", content_type: "",
+                extra_headers: "X-Bloodmist-Mode: direct\r\n", body: [], content_length: 0u64, is_head: false,
+            }
+        }
+        return json_resp(405u32, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n")
+    }
+
+    // Object operations on `/r2/<bucket>/<key>`
+    if method == "PUT" {
+        let pr: Result<engine.PutResult, engine.Error> = try {
+            .Ok(r2_store.put_object(bucket, key, body, engine.PutOptions.default())?)
+        } catch { e => .Err(e) }
+        return match pr {
+            .Ok(r) => {
+                let j = "{\"ok\":true,\"bucket\":\"${bucket}\",\"key\":\"${key}\",\"etag\":\"${r.etag}\",\"size\":${body.len()}}\n"
+                let jb = std.bytes.of_str(j)
+                let bv = Vec.with_capacity<u8>(jb.len())
+                for i in 0u64..jb.len() { bv.push(jb[i]) }
+                daemon.DirectResponse {
+                    status_code: 200u32, status_line: "200 OK", content_type: "application/json",
+                    extra_headers: "ETag: \"${r.etag}\"\r\nX-Bloodmist-Mode: direct\r\n",
+                    body: move bv, content_length: jb.len(), is_head: false,
+                }
+            }
+            .Err(.BucketNotFound) => json_resp(404u32, "404 Not Found", "{\"error\":\"no_such_bucket\"}\n")
+            .Err(_) => json_resp(500u32, "500 Internal Server Error", "{\"error\":\"r2_put_failed\"}\n")
+        }
+    }
+    if method == "HEAD" {
+        let hr: Result<meta.ObjectRecord, engine.Error> = try {
+            .Ok(r2_store.head_object(bucket, key, "")?)
+        } catch { e => .Err(e) }
+        return match hr {
+            .Ok(rec) => daemon.DirectResponse {
+                status_code: 200u32, status_line: "200 OK", content_type: rec.content_type,
+                extra_headers: "ETag: \"${rec.etag}\"\r\nX-Bloodmist-Mode: direct\r\n",
+                body: [], content_length: rec.size, is_head: true,
+            }
+            .Err(_) => daemon.DirectResponse {
+                status_code: 404u32, status_line: "404 Not Found", content_type: "application/json",
+                extra_headers: "X-Bloodmist-Mode: direct\r\n", body: [], content_length: 0u64, is_head: true,
+            }
+        }
+    }
+    if method == "GET" {
+        let gr: Result<engine.GetResult, engine.Error> = try {
+            .Ok(r2_store.get_object(bucket, key, "")?)
+        } catch { e => .Err(e) }
+        return match gr {
+            .Ok(got) => {
+                let dlen = got.data.len()
+                daemon.DirectResponse {
+                    status_code: 200u32, status_line: "200 OK", content_type: got.record.content_type,
+                    extra_headers: "ETag: \"${got.record.etag}\"\r\nX-Bloodmist-Mode: direct\r\n",
+                    body: got.data, content_length: dlen, is_head: false,
+                }
+            }
+            .Err(_) => json_resp(404u32, "404 Not Found", "{\"error\":\"no_such_key\"}\n")
+        }
+    }
+    if method == "DELETE" {
+        let del_res: Result<bool, engine.Error> = try { let _ = r2_store.delete_object(bucket, key, "")?; .Ok(true) } catch { e => .Err(e) }
+        if del_res is .Err(_) { return json_resp(404u32, "404 Not Found", "{\"error\":\"no_such_key\"}\n") }
+        return daemon.DirectResponse {
+            status_code: 204u32, status_line: "204 No Content", content_type: "",
+            extra_headers: "X-Bloodmist-Mode: direct\r\n", body: [], content_length: 0u64, is_head: false,
+        }
+    }
+    json_resp(405u32, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n")
+}
+
 /// Attempts to parse and serve one complete HTTP/1.1 request from `rx`.
 /// Returns: `0` = need more bytes, `1` = served & keep-alive, `2` = close connection.
 priv fn try_serve_one(
@@ -128,6 +266,7 @@ priv fn try_serve_one(
     mut scratch_headers: Vec<h1.Header>
     mut rt: daemon.DirectRuntime
     bk_store: std.sync.Mutex<store.Store>
+    mut r2_store: engine.B4Store
 ) -> u8 needs {
     hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random
 } {
@@ -241,6 +380,19 @@ priv fn try_serve_one(
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
+    // Built-in embedded `b4` R2 Object Store telemetry & zero-socket CRUD endpoints
+    if method == "GET" && req_path == "/v1/r2/stats" {
+        let st = r2_store.stats()
+        let j = "{\"backend\":\"b4-embedded\",\"mode\":\"direct\",\"buckets\":${st.buckets},\"objects\":${st.objects},\"total_bytes\":${st.total_bytes},\"rs_repairs_total\":${st.rs_repairs_total}}\n"
+        let sent_ok = send_direct_resp(raw_fd, json_resp(200u32, "200 OK", j), keep_alive)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+    if req_path == "/r2" || req_path.starts_with("/r2/") {
+        let resp = handle_embedded_r2(mut r2_store, method, req_path, body)
+        let sent_ok = send_direct_resp(raw_fd, resp, keep_alive)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+
     // Direct Blood-to-Blood dispatch:
     //   bloodbal/h1 -> petard DirectRuntime (HVF/KVM) -> bloodkey store.Store!
     let dreq = daemon.DirectRequest {
@@ -284,7 +436,7 @@ priv fn try_serve_one(
     if sent_ok && keep_alive { 1u8 } else { 2u8 }
 }
 
-priv fn run_direct(config_path: str, bind_override: str, port_override: Option<u16>) -> u8 needs {
+priv fn run_direct(config_path: str, bind_override: str, port_override: Option<u16>, r2_dir: str) -> u8 needs {
     hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio
 } {
     let text = try {
@@ -364,10 +516,11 @@ priv fn run_direct(config_path: str, bind_override: str, port_override: Option<u
         std.sys.IoError { .. } => false
     }
 
-    // 3. Embedded `bloodkey` in-memory Valkey Store (zero TCP / zero RESP2!)
+    // 3. Embedded `bloodkey` Valkey Store + `b4` R2 Object Store (zero TCP / zero sockets!)
     let bk_store = std.sync.Mutex.new(store.Store.new(16u32))
+    let r2_store = engine.B4Store.open(chunk.Config { data_dir: r2_dir.clone(), data_shards: 1u32, parity_shards: 0u32, storage_nodes: [] }, [])
 
-    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store) listening on http://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
+    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store + b4/engine) listening on http://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(banner))?; true } catch { std.sys.IoError { .. } => false }
 
     let slots = Vec.with_capacity<ClientSlot>(MAX_CLIENTS)
@@ -455,7 +608,7 @@ priv fn run_direct(config_path: str, bind_override: str, port_override: Option<u
                 // Serve all complete pipelined/keep-alive requests buffered in `slots[si].rx`
                 let close_after = false
                 while !close_after {
-                    let st = try_serve_one(rfd, mut slots[si].rx, h1_limits, mut scratch_headers, mut rt, bk_store)
+                    let st = try_serve_one(rfd, mut slots[si].rx, h1_limits, mut scratch_headers, mut rt, bk_store, mut r2_store)
                     if st == 0u8 { break }
                     else if st == 1u8 { slots[si].last_active_ms = now_ms }
                     else { close_after = true }
@@ -494,6 +647,7 @@ pub fn main() -> u8 {
         let config_path = "config/workers.toml"
         let bind = ""
         let port_opt: Option<u16> = .None
+        let r2_dir = ".bloodmist_r2"
 
         let i: u64 = 0u64
         while i < args.len() {
@@ -507,8 +661,11 @@ pub fn main() -> u8 {
             } else if (a == "--port" || a == "-p") && i + 1u64 < args.len() {
                 port_opt = parse_u16_arg(args[i + 1u64])
                 i = i + 2u64
+            } else if a == "--r2-data" && i + 1u64 < args.len() {
+                r2_dir = args[i + 1u64].clone()
+                i = i + 2u64
             } else if a == "--help" || a == "-h" {
-                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Cloudflare Workers Host\nUsage: bloodmist [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080]\n"
+                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Cloudflare Workers + KV + R2 Host\nUsage: bloodmist [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2]\n"
                 let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))?; true } catch { std.sys.IoError { .. } => false }
                 return 0u8
             } else {
@@ -516,6 +673,6 @@ pub fn main() -> u8 {
             }
         }
 
-        run_direct(config_path, bind, port_opt)
+        run_direct(config_path, bind, port_opt, r2_dir)
     }
 }

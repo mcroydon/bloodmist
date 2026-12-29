@@ -4,9 +4,10 @@
 ///   - `bloodbal` (`pkg/h1`): zero-alloc, CVE-hardened RFC 9112/9110 HTTP/1.1 parser & keep-alive
 ///   - `petard` (`pkg/daemon` + `pkg/hv`): Apple Silicon HVF / Linux KVM sub-ms microVM runtime
 ///   - `bloodkey` (`pkg/store`): in-process Valkey data store (zero TCP/RESP2 hops!)
+///   - `b4` (`pkg/engine`): in-process S3/R2 object store (zero TCP/HTTP hops!)
 Package {
     name: "bloodmist"
-    version: "0.2.2"
+    version: "0.3.0"
     src: "."
     entry: "bloodmist.main"
     deps: [
@@ -54,6 +55,42 @@ Package {
             }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
             allow_ffi: true
+        }
+        Dep {
+            name: "s3xml"
+            source: .Git {
+                url: "https://github.com/mcroydon/b4.git"
+                rev: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+                path: "pkg/s3xml"
+            }
+            caps: []
+        }
+        Dep {
+            name: "chunk"
+            source: .Git {
+                url: "https://github.com/mcroydon/b4.git"
+                rev: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+                path: "pkg/chunk"
+            }
+            caps: [.Clock, .Fs, .Net]
+        }
+        Dep {
+            name: "meta"
+            source: .Git {
+                url: "https://github.com/mcroydon/b4.git"
+                rev: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+                path: "pkg/meta"
+            }
+            caps: [.Clock, .Fs, .Net]
+        }
+        Dep {
+            name: "engine"
+            source: .Git {
+                url: "https://github.com/mcroydon/b4.git"
+                rev: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+                path: "pkg/engine"
+            }
+            caps: [.Clock, .Fs, .Net]
         }
     ]
 }

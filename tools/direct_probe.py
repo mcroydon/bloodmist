@@ -10,10 +10,12 @@ import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -43,8 +45,9 @@ def main():
         sys.exit(2)
 
     port = free_port()
+    r2_tmp = tempfile.mkdtemp(prefix="bloodmist_r2_")
     proc = subprocess.Popen(
-        [BLOODMIST_BIN, "--config", WORKERS_TOML, "--bind", "127.0.0.1", "--port", str(port)],
+        [BLOODMIST_BIN, "--config", WORKERS_TOML, "--bind", "127.0.0.1", "--port", str(port), "--r2-data", r2_tmp],
         cwd=ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -156,6 +159,25 @@ def main():
                 f"stats={jkv}",
             )
 
+            # Embedded zero-socket `b4` R2 object store CRUD & telemetry
+            st_mb, _, _ = req(ka, "PUT", "/r2/assets")
+            r2_payload = b"zero-socket-b4-r2-in-bloodmist"
+            st_put, h_put, b_put = req(ka, "PUT", "/r2/assets/logo.txt", body=r2_payload)
+            st_get, h_get, b_get = req(ka, "GET", "/r2/assets/logo.txt")
+            st_hd, h_hd, _ = req(ka, "HEAD", "/r2/assets/logo.txt")
+            st_ls, _, b_ls = req(ka, "GET", "/r2/assets")
+            st_r2s, _, b_r2s = req(ka, "GET", "/v1/r2/stats")
+            jr2 = json.loads(b_r2s)
+            check(
+                "direct:embedded_b4_r2_zero_socket_crud",
+                st_mb == 200 and st_put == 200 and st_get == 200 and b_get == r2_payload
+                and st_hd == 200 and int(h_hd.get("content-length", "0")) == len(r2_payload)
+                and h_get.get("x-bloodmist-mode") == "direct"
+                and st_ls == 200 and "logo.txt" in b_ls.decode()
+                and st_r2s == 200 and jr2.get("backend") == "b4-embedded" and jr2.get("objects") == 1,
+                f"stats={jr2} etag={h_put.get('etag')}",
+            )
+
             # Adversarial security regression checks
             # 1. JSON injection via /edge/ping query string
             st_j1, _, b_j1 = req(ka, "GET", '/edge/ping?a="},"pwned":true,"x":"')
@@ -260,6 +282,7 @@ def main():
             proc.wait(timeout=3.0)
         except Exception:
             proc.kill()
+        shutil.rmtree(r2_tmp, ignore_errors=True)
 
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)

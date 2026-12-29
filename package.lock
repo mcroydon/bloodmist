@@ -9,6 +9,16 @@ Lock {
       path: "pkg/abi"
     }
     LockedDep {
+      name: "chunk"
+      url: "https://github.com/mcroydon/b4.git"
+      version: "0.2.0"
+      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+      hash: "blake3:e5c8b47f117b5cfb259cd930894b35de7ea0a51340039d91d2a8bec401ecf156"
+      path: "pkg/chunk"
+      deps: ["rs"]
+      caps: [.Clock, .Fs, .Net]
+    }
+    LockedDep {
       name: "daemon"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.2"
@@ -18,6 +28,16 @@ Lock {
       deps: ["abi", "hv", "kvclient", "loader", "petard", "policy", "snapshot"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
       allow_ffi: true
+    }
+    LockedDep {
+      name: "engine"
+      url: "https://github.com/mcroydon/b4.git"
+      version: "0.2.0"
+      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+      hash: "blake3:6e1bf0386f2625878791dd36ee9ed300b0dbf7953ece0506253ca96fca3db468"
+      path: "pkg/engine"
+      deps: ["chunk", "meta", "rs", "s3xml", "sigv4"]
+      caps: [.Clock, .Fs, .Net]
     }
     LockedDep {
       name: "h1"
@@ -56,6 +76,16 @@ Lock {
       deps: ["abi"]
     }
     LockedDep {
+      name: "meta"
+      url: "https://github.com/mcroydon/b4.git"
+      version: "0.2.0"
+      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+      hash: "blake3:0d6acbae450829227061640152c8b9da1780ec7be41ba9a63c9fb3a2242ac037"
+      path: "pkg/meta"
+      deps: ["chunk", "rs", "s3xml"]
+      caps: [.Clock, .Fs, .Net]
+    }
+    LockedDep {
       name: "petard"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.2"
@@ -74,6 +104,30 @@ Lock {
       hash: "blake3:e199e6b434c47ffa8dc9690aff1bdae091850a39348de0abe82ff8f755b63077"
       path: "pkg/policy"
       deps: ["abi"]
+    }
+    LockedDep {
+      name: "rs"
+      url: "https://github.com/mcroydon/b4.git"
+      version: "0.2.0"
+      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+      hash: "blake3:2bb865889f1a0739f021bc9a1a1804d195c6e513f50c3d3a3846228723ac10ed"
+      path: "pkg/rs"
+    }
+    LockedDep {
+      name: "s3xml"
+      url: "https://github.com/mcroydon/b4.git"
+      version: "0.2.0"
+      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+      hash: "blake3:3386be517f36c933534ad8a5463da6ca7e3172e572b3e7982e34acde780fe38a"
+      path: "pkg/s3xml"
+    }
+    LockedDep {
+      name: "sigv4"
+      url: "https://github.com/mcroydon/b4.git"
+      version: "0.2.0"
+      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+      hash: "blake3:93d6eb319e770b439d1bde61987c2062275586ee11bc495c7edb733a40eade8e"
+      path: "pkg/sigv4"
     }
     LockedDep {
       name: "snapshot"
