@@ -58,10 +58,12 @@ jobs:
           fi
           ./scripts/build.sh
 
-      - name: Smoke test bloodmist CLI, TLS and D1 compat flags
+      - name: Smoke test bloodmist CLI, TLS, D1 compat, deploy and rate-limit flags
         run: |
           ./target/bloodmist --help | grep -q "tls-cert"
           ./target/bloodmist --help | grep -q "d1-compat"
+          ./target/bloodmist --help | grep -q "enable-deploy"
+          ./target/bloodmist --help | grep -q "rate-limit-rpm"
           set +e
           ./target/bloodmist --tls-cert /nonexistent.pem
           rc=$?

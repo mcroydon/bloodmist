@@ -519,6 +519,8 @@ priv fn try_serve_one(
     mut sql_store: rowstore.RowStore
     d1_compat: bool
     deploy_cfg: DeployConfig
+    mut trig_eng: TriggerEngine
+    rl_cfg: RateLimitConfig
     tls_stats: TlsStats
     mut otel_rt: OtelRuntime
     now_ms: u64
@@ -643,7 +645,7 @@ priv fn try_serve_one(
         let r2_st = r2_store.with { r2 => r2.stats() }
         let sql_st = sql_store.stats()
         let tls_en = if tls_stats.enabled { 1u64 } else { 0u64 }
-        let prom = "# HELP bloodmist_vm_runs_total Total Petard hardware microVM executions.\n# TYPE bloodmist_vm_runs_total counter\nbloodmist_vm_runs_total ${rt.metrics.total_runs}\n# HELP bloodmist_kv_keys Current embedded bloodkey key count.\n# TYPE bloodmist_kv_keys gauge\nbloodmist_kv_keys ${kv_keys}\n# HELP bloodmist_kv_hits_total Embedded bloodkey hits.\n# TYPE bloodmist_kv_hits_total counter\nbloodmist_kv_hits_total ${kv_hits}\n# HELP bloodmist_kv_misses_total Embedded bloodkey misses.\n# TYPE bloodmist_kv_misses_total counter\nbloodmist_kv_misses_total ${kv_misses}\n# HELP bloodmist_r2_objects Current embedded b4 object count.\n# TYPE bloodmist_r2_objects gauge\nbloodmist_r2_objects ${r2_st.objects}\n# HELP bloodmist_r2_bytes Total embedded b4 stored bytes.\n# TYPE bloodmist_r2_bytes gauge\nbloodmist_r2_bytes ${r2_st.total_bytes}\n# HELP bloodmist_sql_databases Current embedded bloodrow SQLite databases.\n# TYPE bloodmist_sql_databases gauge\nbloodmist_sql_databases ${sql_st.databases}\n# HELP bloodmist_sql_queries_total Total embedded bloodrow SQL queries.\n# TYPE bloodmist_sql_queries_total counter\nbloodmist_sql_queries_total ${sql_st.queries_total}\n# HELP bloodmist_tls_enabled Whether native TLS 1.3 termination is active.\n# TYPE bloodmist_tls_enabled gauge\nbloodmist_tls_enabled ${tls_en}\n# HELP bloodmist_tls_handshakes_completed_total Completed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_completed_total counter\nbloodmist_tls_handshakes_completed_total ${tls_stats.handshakes_completed}\n# HELP bloodmist_tls_handshakes_failed_total Failed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_failed_total counter\nbloodmist_tls_handshakes_failed_total ${tls_stats.handshakes_failed}\n"
+        let prom = "# HELP bloodmist_vm_runs_total Total Petard hardware microVM executions.\n# TYPE bloodmist_vm_runs_total counter\nbloodmist_vm_runs_total ${rt.metrics.total_runs}\n# HELP bloodmist_kv_keys Current embedded bloodkey key count.\n# TYPE bloodmist_kv_keys gauge\nbloodmist_kv_keys ${kv_keys}\n# HELP bloodmist_kv_hits_total Embedded bloodkey hits.\n# TYPE bloodmist_kv_hits_total counter\nbloodmist_kv_hits_total ${kv_hits}\n# HELP bloodmist_kv_misses_total Embedded bloodkey misses.\n# TYPE bloodmist_kv_misses_total counter\nbloodmist_kv_misses_total ${kv_misses}\n# HELP bloodmist_r2_objects Current embedded b4 object count.\n# TYPE bloodmist_r2_objects gauge\nbloodmist_r2_objects ${r2_st.objects}\n# HELP bloodmist_r2_bytes Total embedded b4 stored bytes.\n# TYPE bloodmist_r2_bytes gauge\nbloodmist_r2_bytes ${r2_st.total_bytes}\n# HELP bloodmist_sql_databases Current embedded bloodrow SQLite databases.\n# TYPE bloodmist_sql_databases gauge\nbloodmist_sql_databases ${sql_st.databases}\n# HELP bloodmist_sql_queries_total Total embedded bloodrow SQL queries.\n# TYPE bloodmist_sql_queries_total counter\nbloodmist_sql_queries_total ${sql_st.queries_total}\n# HELP bloodmist_tls_enabled Whether native TLS 1.3 termination is active.\n# TYPE bloodmist_tls_enabled gauge\nbloodmist_tls_enabled ${tls_en}\n# HELP bloodmist_tls_handshakes_completed_total Completed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_completed_total counter\nbloodmist_tls_handshakes_completed_total ${tls_stats.handshakes_completed}\n# HELP bloodmist_tls_handshakes_failed_total Failed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_failed_total counter\nbloodmist_tls_handshakes_failed_total ${tls_stats.handshakes_failed}\n# HELP bloodmist_cron_runs_total Scheduled cron trigger executions.\n# TYPE bloodmist_cron_runs_total counter\nbloodmist_cron_runs_total ${trig_eng.stats.cron_runs_total}\n# HELP bloodmist_queue_enqueued_total Messages enqueued into bloodkey Streams.\n# TYPE bloodmist_queue_enqueued_total counter\nbloodmist_queue_enqueued_total ${trig_eng.stats.queue_enqueued_total}\n# HELP bloodmist_queue_processed_total Queue messages processed by microVM workers.\n# TYPE bloodmist_queue_processed_total counter\nbloodmist_queue_processed_total ${trig_eng.stats.queue_processed_total}\n# HELP bloodmist_rate_limited_total Requests rejected with HTTP 429.\n# TYPE bloodmist_rate_limited_total counter\nbloodmist_rate_limited_total ${trig_eng.stats.rate_limited_total}\n"
         let pb = std.bytes.of_str(prom)
         let bv = Vec.with_capacity<u8>(pb.len())
         for i in 0u64..pb.len() { bv.push(pb[i]) }
@@ -741,6 +743,9 @@ priv fn try_serve_one(
     // Live Deploy & Hot-Reload Control Plane (`POST /v1/apps`, `DELETE /v1/apps/<name>`, `POST /v1/reload`)
     if method == "POST" && req_path == "/v1/apps" {
         let resp = handle_deploy_upsert(mut rt, deploy_cfg, headers_block, body)
+        if resp.status_code == 200u32 || resp.status_code == 201u32 {
+            trigger_engine_sync_crons(mut trig_eng, rt, now_ms)
+        }
         let sc = resp.status_code
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "deploy", now_ms)
@@ -750,6 +755,9 @@ priv fn try_serve_one(
         let pb = std.bytes.of_str(req_path)
         let aname = std.text.from_utf8_lossy(pb[9u64..pb.len()])
         let resp = handle_deploy_delete(mut rt, deploy_cfg, headers_block, aname)
+        if resp.status_code == 200u32 {
+            trigger_engine_sync_crons(mut trig_eng, rt, now_ms)
+        }
         let sc = resp.status_code
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "deploy", now_ms)
@@ -757,9 +765,64 @@ priv fn try_serve_one(
     }
     if method == "POST" && req_path == "/v1/reload" {
         let resp = handle_deploy_reload(mut rt, deploy_cfg, headers_block)
+        if resp.status_code == 200u32 {
+            trigger_engine_sync_crons(mut trig_eng, rt, now_ms)
+        }
         let sc = resp.status_code
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "deploy", now_ms)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+
+    // Triggers & Queues telemetry + `bloodkey` Stream Queue publish/inspect endpoints
+    if method == "GET" && req_path == "/v1/triggers/stats" {
+        let j = "{\"ok\":true,\"scheduled_crons\":${trig_eng.crons.len()},\"cron_runs_total\":${trig_eng.stats.cron_runs_total},\"cron_errors_total\":${trig_eng.stats.cron_errors_total},\"queue_enqueued_total\":${trig_eng.stats.queue_enqueued_total},\"queue_processed_total\":${trig_eng.stats.queue_processed_total},\"queue_errors_total\":${trig_eng.stats.queue_errors_total},\"rate_limited_total\":${trig_eng.stats.rate_limited_total}}\n"
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, 200u32, "triggers", now_ms)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+    if req_path.starts_with("/v1/queues/") {
+        let pb = std.bytes.of_str(req_path)
+        let rest = std.text.from_utf8_lossy(pb[11u64..pb.len()])
+        let segs = rest.split("/")
+        let qname = if !segs.is_empty() { segs[0u64] } else { "" }
+        let qact = if segs.len() > 1u64 { segs[1u64] } else { "" }
+        let resp = if method == "POST" && (qact == "messages" || qact.is_empty()) {
+            handle_queue_enqueue(bk_store, mut trig_eng.stats, qname, body)
+        } else if method == "GET" && qact.is_empty() {
+            handle_queue_info(bk_store, qname)
+        } else {
+            json_resp(405u32, "405 Method Not Allowed", "{\"ok\":false,\"error\":\"method_not_allowed\"}\n")
+        }
+        let sc = resp.status_code
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, sc, "queues", now_ms)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+
+    // Embedded `bloodkey`-backed Edge Rate Limiting (global RPS/RPM + per-app `rate_limit_rpm`)
+    let rl_check = if !req_path.starts_with("/v1/") && req_path != "/health" && req_path != "/metrics" {
+        evaluate_rate_limit(bk_store, rl_cfg, rt, host, req_path)
+    } else {
+        RateLimitCheck { allowed: true, limit: 0u64, remaining: 0u64, retry_after_s: 0u64 }
+    }
+    if !rl_check.allowed {
+        trig_eng.stats.rate_limited_total = trig_eng.stats.rate_limited_total + 1u64
+        let rl_body = "{\"ok\":false,\"error\":\"rate_limited\",\"limit\":${rl_check.limit},\"retry_after_s\":${rl_check.retry_after_s}}\n"
+        let rbb = std.bytes.of_str(rl_body)
+        let rbv = Vec.with_capacity<u8>(rbb.len())
+        for bi in 0u64..rbb.len() { rbv.push(rbb[bi]) }
+        let rl_resp = daemon.DirectResponse {
+            status_code: 429u32,
+            status_line: "429 Too Many Requests",
+            content_type: "application/json",
+            extra_headers: "Retry-After: ${rl_check.retry_after_s}\r\nX-RateLimit-Limit: ${rl_check.limit}\r\nX-RateLimit-Remaining: 0\r\n",
+            body: move rbv,
+            content_length: rbb.len(),
+            is_head: false,
+        }
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, rl_resp, keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, 429u32, "ratelimit", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
@@ -856,6 +919,9 @@ priv fn try_serve_one(
     )
 
     let sc = dresp.status_code
+    if rl_check.limit > 0u64 {
+        dresp.extra_headers = "${dresp.extra_headers}X-RateLimit-Limit: ${rl_check.limit}\r\nX-RateLimit-Remaining: ${rl_check.remaining}\r\n"
+    }
     if !child_tp.is_empty() {
         dresp.extra_headers = "${dresp.extra_headers}traceparent: ${child_tp}\r\n"
     }
@@ -877,6 +943,8 @@ priv struct DirectOpts {
     dev_mode: bool
     enable_deploy: bool
     admin_token: str
+    rate_limit_rps: u64
+    rate_limit_rpm: u64
 }
 
 priv fn run_direct(opts: DirectOpts) -> u8 needs {
@@ -1000,7 +1068,10 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
         admin_token: eff_admin_tok,
         config_path: config_path.clone(),
     }
-    let dev_watcher = dev_watcher_init(opts.dev_mode, config_path, rt, std.sys.Clock.now() / 1_000_000u64)
+    let init_now_ms = std.sys.Clock.now() / 1_000_000u64
+    let dev_watcher = dev_watcher_init(opts.dev_mode, config_path, rt, init_now_ms)
+    let trig_eng = trigger_engine_new(rt, init_now_ms)
+    let rl_cfg = RateLimitConfig { global_rps: opts.rate_limit_rps, global_rpm: opts.rate_limit_rpm }
     let tls_stats = TlsStats { enabled: tls_enabled, handshakes_completed: 0u64, handshakes_failed: 0u64 }
     let otel_rt = otel_from_env(BLOODMIST_VERSION)
 
@@ -1027,7 +1098,12 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
             std.sys.IoError { .. } => false
         }
         let now_ms = std.sys.Clock.now() / 1_000_000u64
+        let prev_reloads = dev_watcher.reloads_total
         dev_watcher_poll(mut dev_watcher, mut rt, now_ms)
+        if dev_watcher.reloads_total != prev_reloads {
+            trigger_engine_sync_crons(mut trig_eng, rt, now_ms)
+        }
+        triggers_poll(mut trig_eng, mut rt, bk_store, r2_store, mut sql_store, now_ms)
 
         for ei in 0u64..events.len() {
             let ev = events[ei]
@@ -1176,7 +1252,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                 let close_after = slots[si].close_after_flush
                 if !dead && !slots[si].tls_handshaking {
                     while !close_after {
-                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, r2_store, mut sql_store, d1_compat, deploy_cfg, tls_stats, mut otel_rt, now_ms)
+                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, r2_store, mut sql_store, d1_compat, deploy_cfg, mut trig_eng, rl_cfg, tls_stats, mut otel_rt, now_ms)
                         if st == 0u8 { break }
                         else if st == 1u8 { slots[si].last_active_ms = now_ms }
                         else { close_after = true }
@@ -1244,6 +1320,8 @@ pub fn main() -> u8 {
         let dev_mode = false
         let enable_deploy = false
         let admin_token = ""
+        let rate_limit_rps = 0u64
+        let rate_limit_rpm = 0u64
 
         let i: u64 = 0u64
         if args.len() > 0u64 && args[0u64] == "dev" {
@@ -1289,8 +1367,14 @@ pub fn main() -> u8 {
             } else if a == "--admin-token" && i + 1u64 < args.len() {
                 admin_token = args[i + 1u64].clone()
                 i = i + 2u64
+            } else if a == "--rate-limit-rps" && i + 1u64 < args.len() {
+                match parse_u64_arg(args[i + 1u64]) { .Some(v) => rate_limit_rps = v, .None => {} }
+                i = i + 2u64
+            } else if a == "--rate-limit-rpm" && i + 1u64 < args.len() {
+                match parse_u64_arg(args[i + 1u64]) { .Some(v) => rate_limit_rpm = v, .None => {} }
+                i = i + 2u64
             } else if a == "--help" || a == "-h" {
-                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Workers + KV + Object Store + SQLite Host\nUsage: bloodmist [dev] [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2] [--sql-data .bloodmist_sql] [--tls-cert cert.pem --tls-key key.pem] [--tls-handshake-timeout-ms 10000] [--d1-compat] [--enable-deploy] [--admin-token TOK]\n"
+                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Workers + KV + Object Store + SQLite Host\nUsage: bloodmist [dev] [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2] [--sql-data .bloodmist_sql] [--tls-cert cert.pem --tls-key key.pem] [--tls-handshake-timeout-ms 10000] [--d1-compat] [--enable-deploy] [--admin-token TOK] [--rate-limit-rps N] [--rate-limit-rpm N]\n"
                 let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))?; true } catch { std.sys.IoError { .. } => false }
                 return 0u8
             } else {
@@ -1311,6 +1395,8 @@ pub fn main() -> u8 {
             dev_mode,
             enable_deploy,
             admin_token,
+            rate_limit_rps,
+            rate_limit_rpm,
         })
     }
 }

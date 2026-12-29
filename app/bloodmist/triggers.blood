@@ -1,0 +1,457 @@
+/// Cron Triggers, `bloodkey` Stream Queue Triggers, and Embedded `bloodkey` Edge Rate Limiting
+/// for `bloodmist` (`0 unsafe`, zero C FFI, zero inter-tier sockets).
+namespace bloodmist
+
+@derive(Copy)
+priv struct TriggerStats {
+    cron_runs_total: u64
+    cron_errors_total: u64
+    queue_enqueued_total: u64
+    queue_processed_total: u64
+    queue_errors_total: u64
+    rate_limited_total: u64
+}
+
+priv struct CronSlot {
+    app_name: str
+    expr: str
+    interval_ms: u64
+    next_fire_ms: u64
+}
+
+priv struct TriggerEngine {
+    crons: Vec<CronSlot>
+    next_poll_ms: u64
+    stats: TriggerStats
+}
+
+@derive(Copy)
+priv struct RateLimitConfig {
+    global_rps: u64
+    global_rpm: u64
+}
+
+@derive(Copy)
+priv struct RateLimitCheck {
+    allowed: bool
+    limit: u64
+    remaining: u64
+    retry_after_s: u64
+}
+
+priv fn parse_u64_simple(s: str) -> Option<u64> {
+    let t = s.trim()
+    if t.is_empty() { return .None }
+    try { .Some(std.num.parse_u64(t)?) } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+}
+
+/// Parses a cron interval expression into milliseconds:
+///   - `@every <N>s` (seconds, e.g. `@every 1s`, `@every 15s`)
+///   - `@every <N>m` (minutes, e.g. `@every 5m`)
+///   - `@every <N>ms` (milliseconds, min 200ms)
+///   - Standard 5-field cron: `* * * * *` (60s), `*/N * * * *` (N minutes), `0 * * * *` (60m)
+priv fn parse_cron_interval_ms(expr: str) -> Option<u64> {
+    let t = expr.trim()
+    if t.is_empty() { return .None }
+    if t.starts_with("@every ") {
+        let tb = std.bytes.of_str(t)
+        let dur = std.text.from_utf8_lossy(tb[7u64..tb.len()]).trim()
+        if dur.ends_with("ms") {
+            let db = std.bytes.of_str(dur)
+            let .Some(v) = parse_u64_simple(std.text.from_utf8_lossy(db[0u64..(db.len() - 2u64)])) else { return .None }
+            return .Some(if v < 200u64 { 200u64 } else { v })
+        }
+        if dur.ends_with("s") {
+            let db = std.bytes.of_str(dur)
+            let .Some(v) = parse_u64_simple(std.text.from_utf8_lossy(db[0u64..(db.len() - 1u64)])) else { return .None }
+            if v == 0u64 { return .None }
+            return .Some(v * 1000u64)
+        }
+        if dur.ends_with("m") {
+            let db = std.bytes.of_str(dur)
+            let .Some(v) = parse_u64_simple(std.text.from_utf8_lossy(db[0u64..(db.len() - 1u64)])) else { return .None }
+            if v == 0u64 { return .None }
+            return .Some(v * 60_000u64)
+        }
+        return .None
+    }
+    let fields = t.split(" ")
+    if fields.len() == 5u64 {
+        let f0 = fields[0u64]
+        if f0 == "*" { return .Some(60_000u64) }
+        if f0.starts_with("*/") {
+            let fb = std.bytes.of_str(f0)
+            let .Some(mins) = parse_u64_simple(std.text.from_utf8_lossy(fb[2u64..fb.len()])) else { return .None }
+            if mins > 0u64 { return .Some(mins * 60_000u64) }
+        }
+        if f0 == "0" && fields[1u64] == "*" { return .Some(3_600_000u64) }
+    }
+    .None
+}
+
+priv fn trigger_engine_new(rt: daemon.DirectRuntime, now_ms: u64) -> TriggerEngine {
+    let eng = TriggerEngine {
+        crons: [],
+        next_poll_ms: now_ms + 200u64,
+        stats: TriggerStats {
+            cron_runs_total: 0u64,
+            cron_errors_total: 0u64,
+            queue_enqueued_total: 0u64,
+            queue_processed_total: 0u64,
+            queue_errors_total: 0u64,
+            rate_limited_total: 0u64,
+        },
+    }
+    trigger_engine_sync_crons(mut eng, rt, now_ms)
+    eng
+}
+
+/// Syncs scheduled `CronSlot`s whenever apps are deployed, reloaded, or removed.
+priv fn trigger_engine_sync_crons(mut eng: TriggerEngine, rt: daemon.DirectRuntime, now_ms: u64) {
+    let next_crons: Vec<CronSlot> = []
+    for ai in 0u64..rt.apps.len() {
+        let app = rt.apps[ai]
+        for ci in 0u64..app.crons.len() {
+            let expr = app.crons[ci]
+            let .Some(iv) = parse_cron_interval_ms(expr) else { continue }
+            // Preserve existing next_fire_ms if this (app, expr) was already scheduled!
+            let existing_fire: Option<u64> = for oi in 0u64..eng.crons.len() {
+                if eng.crons[oi].app_name == app.name && eng.crons[oi].expr == expr && eng.crons[oi].interval_ms == iv {
+                    break .Some(eng.crons[oi].next_fire_ms)
+                }
+            } else { .None }
+            let fire_at = match existing_fire {
+                .Some(t) => t
+                .None => now_ms + iv
+            }
+            next_crons.push(CronSlot {
+                app_name: app.name.clone(),
+                expr: expr.clone(),
+                interval_ms: iv,
+                next_fire_ms: fire_at,
+            })
+        }
+    }
+    eng.crons = next_crons
+}
+
+priv fn is_valid_queue_name(name: str) -> bool {
+    let b = std.bytes.of_str(name)
+    if b.is_empty() || b.len() > 64u64 { return false }
+    for i in 0u64..b.len() {
+        let c = b[i]
+        let ok = (c >= 97u8 && c <= 122u8)
+            || (c >= 65u8 && c <= 90u8)
+            || (c >= 48u8 && c <= 57u8)
+            || c == 45u8 || c == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+/// Enqueues a message into an in-process `bloodkey` Stream (`bloodmist:queue:<queue>`).
+priv fn handle_queue_enqueue(
+    bk_store: std.sync.Mutex<store.Store>,
+    mut stats: TriggerStats,
+    queue_name: str,
+    body: [u8],
+) -> daemon.DirectResponse needs { std.sys.Clock } {
+    if !is_valid_queue_name(queue_name) {
+        return json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid_queue_name\"}\n")
+    }
+    let now_w = store.now_wall_ms()
+    let skey = "bloodmist:queue:${queue_name}"
+    let res_json = bk_store.with { mut st =>
+        let fk = std.bytes.Bytes.with_capacity(7u64)
+        fk.push_str("payload")
+        let fv = std.bytes.Bytes.with_capacity(body.len())
+        fv.push_bytes(body)
+        let fields: Vec<(std.bytes.Bytes, std.bytes.Bytes)> = [(move fk, move fv)]
+        match st.xadd(0u64, store.Key.from_str(skey), store.StreamIdSpec.Auto, move fields, false, .Some(10_000u64), .None, now_w) {
+            .Ok { id } => {
+                let depth = match st.xlen(0u64, store.Key.from_str(skey), now_w) {
+                    .Ok { value } => value
+                    _ => 0i64
+                }
+                "{\"ok\":true,\"queue\":\"${rowproto.json_escape(queue_name)}\",\"id\":\"${id.ms}-${id.seq}\",\"depth\":${depth}}\n"
+            }
+            _ => ""
+        }
+    }
+    if res_json.is_empty() {
+        return json_resp(500u32, "500 Internal Server Error", "{\"ok\":false,\"error\":\"queue_enqueue_failed\"}\n")
+    }
+    stats.queue_enqueued_total = stats.queue_enqueued_total + 1u64
+    json_resp(202u32, "202 Accepted", res_json)
+}
+
+/// Inspects queue depth (`XLEN`) in embedded `bloodkey`.
+priv fn handle_queue_info(
+    bk_store: std.sync.Mutex<store.Store>,
+    queue_name: str,
+) -> daemon.DirectResponse needs { std.sys.Clock } {
+    if !is_valid_queue_name(queue_name) {
+        return json_resp(400u32, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid_queue_name\"}\n")
+    }
+    let now_w = store.now_wall_ms()
+    let skey = "bloodmist:queue:${queue_name}"
+    let depth = bk_store.with { mut st =>
+        match st.xlen(0u64, store.Key.from_str(skey), now_w) {
+            .Ok { value } => value
+            _ => 0i64
+        }
+    }
+    json_resp(200u32, "200 OK", "{\"ok\":true,\"backend\":\"bloodkey-stream\",\"queue\":\"${rowproto.json_escape(queue_name)}\",\"depth\":${depth}}\n")
+}
+
+/// Dispatches a synthetic trigger request (`cron` or `queue`) directly into a named `petard` microVM
+/// with full in-process KV, R2, and SQLite bindings.
+priv fn dispatch_trigger_to_app(
+    mut rt: daemon.DirectRuntime,
+    bk_store: std.sync.Mutex<store.Store>,
+    r2_store: std.sync.Mutex<engine.B4Store>,
+    mut sql_store: rowstore.RowStore,
+    app_name: str,
+    headers_block: str,
+    move body: Vec<u8>,
+) -> bool needs { hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } {
+    let dreq = daemon.DirectRequest {
+        method: "POST",
+        raw_target: "/v1/apps/${app_name}/run?raw=1",
+        host: "trigger.bloodmist.internal",
+        headers_block: headers_block.clone(),
+        body: move body,
+    }
+    let resp = rt.dispatch_with_storage(
+        dreq,
+        { k, max_cap =>
+            let now_kv = store.now_wall_ms()
+            bk_store.with { mut st =>
+                match st.get_string(0u64, store.Key.from_str(k), now_kv) {
+                    .Hit { data } => {
+                        let dv = data.view_of()
+                        let lim = if dv.len() < max_cap { dv.len() } else { max_cap }
+                        let out = Vec.with_capacity<u8>(lim)
+                        for i in 0u64..lim { out.push(dv[i]) }
+                        .Some(move out)
+                    }
+                    _ => .None
+                }
+            }
+        },
+        { k, val =>
+            let now_kv = store.now_wall_ms()
+            let vb = std.bytes.Bytes.with_capacity(val.len())
+            vb.push_bytes(val)
+            bk_store.with { mut st =>
+                match st.set_string(0u64, store.Key.from_str(k), move vb, store.SetOptions {}, now_kv) {
+                    .Ok { .. } => true
+                    _ => false
+                }
+            }
+        },
+        { bucket, key, max_cap =>
+            r2_store.with { mut r2 =>
+                let gr: Result<engine.GetResult, engine.Error> = try { .Ok(r2.get_object(bucket, key, "")?) } catch { e => .Err(e) }
+                match gr {
+                    .Ok(got) => {
+                        let lim = if got.data.len() < max_cap { got.data.len() } else { max_cap }
+                        let out = Vec.with_capacity<u8>(lim)
+                        for i in 0u64..lim { out.push(got.data[i]) }
+                        .Some(move out)
+                    }
+                    .Err(_) => .None
+                }
+            }
+        },
+        { bucket, key, val =>
+            r2_store.with { mut r2 =>
+                let cb_res: Result<bool, engine.Error> = try { let _ = r2.create_bucket(bucket)?; .Ok(true) } catch { e => .Err(e) }
+                let _ = cb_res
+                let pr: Result<engine.PutResult, engine.Error> = try { .Ok(r2.put_object(bucket, key, val, engine.PutOptions.default())?) } catch { e => .Err(e) }
+                pr is .Ok(_)
+            }
+        },
+        { bucket, key =>
+            r2_store.with { mut r2 =>
+                let dr: Result<bool, engine.Error> = try { let _ = r2.delete_object(bucket, key, "")?; .Ok(true) } catch { e => .Err(e) }
+                dr is .Ok(_)
+            }
+        },
+        { db_name, sql_text, max_cap =>
+            let cd_res: Result<rowstore.DbInfo, rowstore.Error> = try { .Ok(sql_store.create_db(db_name)?) } catch { e => .Err(e) }
+            let _ = cd_res
+            let qres: Result<rowproto.QueryResult, rowstore.Error> = try {
+                .Ok(sql_store.query(db_name, rowproto.QueryRequest { sql: sql_text.clone(), params: [], bookmark: "" })?)
+            } catch { e => .Err(e) }
+            match qres {
+                .Ok(res) => {
+                    let jb = std.bytes.of_str(rowproto.encode_query_result_json(res))
+                    let lim = if jb.len() < max_cap { jb.len() } else { max_cap }
+                    let out = Vec.with_capacity<u8>(lim)
+                    for i in 0u64..lim { out.push(jb[i]) }
+                    .Some(move out)
+                }
+                .Err(_) => .None
+            }
+        },
+    )
+    resp.status_code >= 200u32 && resp.status_code < 400u32
+}
+
+/// Polls due Cron triggers and drains pending `bloodkey` Stream Queue entries into consumer workers.
+priv fn triggers_poll(
+    mut eng: TriggerEngine,
+    mut rt: daemon.DirectRuntime,
+    bk_store: std.sync.Mutex<store.Store>,
+    r2_store: std.sync.Mutex<engine.B4Store>,
+    mut sql_store: rowstore.RowStore,
+    now_ms: u64,
+) needs { hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random } {
+    if now_ms < eng.next_poll_ms { return }
+    eng.next_poll_ms = now_ms + 200u64
+
+    // 1. Fire due Cron triggers.
+    for ci in 0u64..eng.crons.len() {
+        if now_ms >= eng.crons[ci].next_fire_ms {
+            eng.crons[ci].next_fire_ms = now_ms + eng.crons[ci].interval_ms
+            let aname = eng.crons[ci].app_name.clone()
+            let expr = eng.crons[ci].expr.clone()
+            let hdrs = "X-Bloodmist-Trigger: cron\nX-Bloodmist-Cron: ${expr}\n"
+            let ok = dispatch_trigger_to_app(mut rt, bk_store, r2_store, mut sql_store, aname, hdrs, [])
+            if ok {
+                eng.stats.cron_runs_total = eng.stats.cron_runs_total + 1u64
+            } else {
+                eng.stats.cron_errors_total = eng.stats.cron_errors_total + 1u64
+            }
+        }
+    }
+
+    // 2. Drain `bloodkey` Stream Queues subscribed by any loaded app.
+    let subs: Vec<(str, str)> = []
+    for ai in 0u64..rt.apps.len() {
+        for qi in 0u64..rt.apps[ai].queues.len() {
+            subs.push((rt.apps[ai].name.clone(), rt.apps[ai].queues[qi].clone()))
+        }
+    }
+    if subs.is_empty() { return }
+
+    let now_w = store.now_wall_ms()
+    let min_b = store.StreamBound { id: store.StreamId { ms: 0u64, seq: 0u64 }, exclusive: false }
+    let max_b = store.StreamBound { id: store.StreamId { ms: 18446744073709551615u64, seq: 18446744073709551615u64 }, exclusive: false }
+
+    for si in 0u64..subs.len() {
+        let aname = subs[si].0
+        let qname = subs[si].1
+        let skey = "bloodmist:queue:${qname}"
+        let batch: Vec<(store.StreamId, Vec<u8>)> = bk_store.with { mut st =>
+            let out: Vec<(store.StreamId, Vec<u8>)> = []
+            match st.xrange(0u64, store.Key.from_str(skey), min_b, max_b, .Some(8u64), false, now_w) {
+                .Ok { entries } => {
+                    for ei in 0u64..entries.len() {
+                        let e = entries[ei]
+                        let payload: Vec<u8> = []
+                        if !e.fields.is_empty() {
+                            let fv = e.fields[0u64].1.view_of()
+                            for bi in 0u64..fv.len() { payload.push(fv[bi]) }
+                        }
+                        out.push((e.id, move payload))
+                    }
+                }
+                .WrongType => {}
+            }
+            out
+        }
+        if batch.is_empty() { continue }
+        let ack_ids: Vec<store.StreamId> = []
+        for bi in 0u64..batch.len() {
+            let sid = batch[bi].0
+            let msg_body = batch[bi].1.clone()
+            let hdrs = "X-Bloodmist-Trigger: queue\nX-Bloodmist-Queue: ${qname}\nX-Bloodmist-Message-Id: ${sid.ms}-${sid.seq}\n"
+            let ok = dispatch_trigger_to_app(mut rt, bk_store, r2_store, mut sql_store, aname, hdrs, move msg_body)
+            if ok {
+                eng.stats.queue_processed_total = eng.stats.queue_processed_total + 1u64
+            } else {
+                eng.stats.queue_errors_total = eng.stats.queue_errors_total + 1u64
+            }
+            ack_ids.push(sid)
+        }
+        let _ = bk_store.with { mut st =>
+            let _ = st.xdel(0u64, store.Key.from_str(skey), ack_ids, now_w)
+            true
+        }
+    }
+}
+
+/// Checks an embedded `bloodkey`-backed fixed-window rate limit (`incr_by` + `set_expire_at_ms`).
+priv fn check_bloodkey_rate_limit(
+    bk_store: std.sync.Mutex<store.Store>,
+    bucket_key: str,
+    limit: u64,
+    window_ms: i64,
+) -> RateLimitCheck needs { std.sys.Clock } {
+    if limit == 0u64 || window_ms <= 0i64 {
+        return RateLimitCheck { allowed: true, limit: 0u64, remaining: 0u64, retry_after_s: 0u64 }
+    }
+    let now_w = store.now_wall_ms()
+    let win_id = now_w / window_ms
+    let win_end = (win_id + 1i64) * window_ms
+    let full_key = "bloodmist:rl:${bucket_key}:${win_id}"
+    let count: i64 = bk_store.with { mut st =>
+        match st.incr_by(0u64, store.Key.from_str(full_key), 1i64, now_w) {
+            .Ok { value } => {
+                if value == 1i64 {
+                    let _ = st.set_expire_at_ms(0u64, store.Key.from_str(full_key), win_end, store.ExpireFlags.Nx, now_w)
+                }
+                value
+            }
+            _ => 1i64
+        }
+    }
+    let cnt_u = if count > 0i64 { count.to_u64() } else { 1u64 }
+    if cnt_u > limit {
+        let rem_ms = if win_end > now_w { win_end - now_w } else { 1000i64 }
+        let retry_s = ((rem_ms + 999i64) / 1000i64).to_u64()
+        RateLimitCheck { allowed: false, limit, remaining: 0u64, retry_after_s: if retry_s == 0u64 { 1u64 } else { retry_s } }
+    } else {
+        RateLimitCheck { allowed: true, limit, remaining: limit - cnt_u, retry_after_s: 0u64 }
+    }
+}
+
+priv fn evaluate_rate_limit(
+    bk_store: std.sync.Mutex<store.Store>,
+    rl_cfg: RateLimitConfig,
+    rt: daemon.DirectRuntime,
+    host: str,
+    req_path: str,
+) -> RateLimitCheck needs { std.sys.Clock } {
+    let result = RateLimitCheck { allowed: true, limit: 0u64, remaining: 0u64, retry_after_s: 0u64 }
+    if rl_cfg.global_rps > 0u64 {
+        let c = check_bloodkey_rate_limit(bk_store, "global_s", rl_cfg.global_rps, 1000i64)
+        if !c.allowed { return c }
+        result = c
+    }
+    if rl_cfg.global_rpm > 0u64 {
+        let c = check_bloodkey_rate_limit(bk_store, "global_m", rl_cfg.global_rpm, 60_000i64)
+        if !c.allowed { return c }
+        if result.limit == 0u64 || c.remaining < result.remaining { result = c }
+    }
+    // Also enforce optional per-app `rate_limit_rpm` from `workers.toml`!
+    let matched_idx: Option<u64> = for i in 0u64..rt.apps.len() {
+        let a = rt.apps[i]
+        if a.rate_limit_rpm > 0u64 && !a.route_prefix.is_empty() && req_path.starts_with(a.route_prefix) {
+            if a.host_match.is_empty() || a.host_match == host {
+                break .Some(i)
+            }
+        }
+    } else { .None }
+    if matched_idx is .Some(idx) {
+        let c = check_bloodkey_rate_limit(bk_store, "app:${rt.apps[idx].name}", rt.apps[idx].rate_limit_rpm, 60_000i64)
+        if !c.allowed { return c }
+        if result.limit == 0u64 || c.remaining < result.remaining { result = c }
+    }
+    result
+}
