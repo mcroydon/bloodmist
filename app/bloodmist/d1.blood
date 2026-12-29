@@ -21,6 +21,8 @@ priv fn map_d1_sql_err(e: rowstore.Error) -> daemon.DirectResponse {
         .BookmarkNotReached => d1_err(503u32, "503 Service Unavailable", 7503u32, "Bookmark not reached.")
         .ReplicationConflict => d1_err(409u32, "409 Conflict", 7409u32, "Replication conflict.")
         .SnapshotNotFound => d1_err(404u32, "404 Not Found", 7404u32, "Snapshot not found.")
+        .QuotaExceeded => d1_err(413u32, "413 Payload Too Large", 7413u32, "Database disk quota exceeded.")
+        .QueryTimeout => d1_err(504u32, "504 Gateway Timeout", 7504u32, "Query execution exceeded timeout quota.")
         .IoError => d1_err(500u32, "500 Internal Server Error", 7500u32, "Storage I/O error.")
     }
 }
@@ -100,7 +102,7 @@ priv fn handle_embedded_d1(
             let is_raw = route is .Raw { .. }
             if method != "POST" { return d1_err(405u32, "405 Method Not Allowed", 7405u32, "Method not allowed.") }
             let qreq = try { rowproto.parse_query_request_json(body)? } catch {
-                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements => {
+                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements | rowproto.Error.CorruptWalFrame => {
                     return d1_err(400u32, "400 Bad Request", 7400u32, "Malformed D1 SQL query request.")
                 }
             }
@@ -130,7 +132,7 @@ priv fn handle_embedded_d1(
         .Batch { db, .. } => {
             if method != "POST" { return d1_err(405u32, "405 Method Not Allowed", 7405u32, "Method not allowed.") }
             let stmts = try { rowproto.parse_batch_request_json(body)? } catch {
-                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements => {
+                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements | rowproto.Error.CorruptWalFrame => {
                     return d1_err(400u32, "400 Bad Request", 7400u32, "Malformed D1 SQL batch request.")
                 }
             }

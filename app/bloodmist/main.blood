@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.5"
+priv const BLOODMIST_VERSION: str = "0.5.6"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
@@ -28,6 +28,7 @@ priv struct ClientSlot {
     is_tls: bool
     tls_handshaking: bool
     close_after_flush: bool
+    in_flight: bool
     wire_rx: std.bytes.Bytes
     wire_tx: std.bytes.Bytes
     rx: std.bytes.Bytes
@@ -42,6 +43,7 @@ priv fn ClientSlot.empty() -> ClientSlot {
         is_tls: false
         tls_handshaking: false
         close_after_flush: false
+        in_flight: false
         wire_rx: std.bytes.Bytes.new()
         wire_tx: std.bytes.Bytes.new()
         rx: std.bytes.Bytes.new()
@@ -82,6 +84,7 @@ priv fn close_slot(
     slots[idx].is_tls = false
     slots[idx].tls_handshaking = false
     slots[idx].close_after_flush = false
+    slots[idx].in_flight = false
     slots[idx].wire_rx.clear()
     slots[idx].wire_tx.clear()
     slots[idx].rx.clear()
@@ -400,6 +403,8 @@ priv fn map_sql_err(err: rowstore.Error) -> daemon.DirectResponse {
         .BookmarkNotReached => json_resp(503u32, "503 Service Unavailable", "{\"error\":\"bookmark_not_reached\"}\n")
         .ReplicationConflict => json_resp(409u32, "409 Conflict", "{\"error\":\"replication_conflict\"}\n")
         .SnapshotNotFound => json_resp(404u32, "404 Not Found", "{\"error\":\"snapshot_not_found\"}\n")
+        .QuotaExceeded => json_resp(413u32, "413 Payload Too Large", "{\"error\":\"quota_exceeded\"}\n")
+        .QueryTimeout => json_resp(504u32, "504 Gateway Timeout", "{\"error\":\"query_timeout\"}\n")
         .IoError => json_resp(500u32, "500 Internal Server Error", "{\"error\":\"io_error\"}\n")
     }
 }
@@ -453,7 +458,7 @@ priv fn handle_embedded_sql(
 
         if action == "query" && method == "POST" {
             let qreq = try { rowproto.parse_query_request_json(body)? } catch {
-                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements => {
+                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements | rowproto.Error.CorruptWalFrame => {
                     return json_resp(400u32, "400 Bad Request", "{\"error\":\"invalid_query\"}\n")
                 }
             }
@@ -463,7 +468,7 @@ priv fn handle_embedded_sql(
 
         if action == "batch" && method == "POST" {
             let stmts = try { rowproto.parse_batch_request_json(body)? } catch {
-                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements => {
+                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements | rowproto.Error.CorruptWalFrame => {
                     return json_resp(400u32, "400 Bad Request", "{\"error\":\"invalid_batch\"}\n")
                 }
             }
@@ -506,7 +511,7 @@ priv fn handle_embedded_sql(
 }
 
 /// Attempts to parse and serve one complete HTTP/1.1 request from `slot.rx`.
-/// Returns: `0` = need more bytes, `1` = served & keep-alive, `2` = close connection.
+/// Returns: `0` = need more bytes, `1` = served & keep-alive, `2` = close connection, `3` = offloaded async to SHM worker pool.
 priv fn try_serve_one(
     mut slot: ClientSlot
     mut tls_rt: TlsRuntime
@@ -514,6 +519,7 @@ priv fn try_serve_one(
     h1_limits: h1.Limits
     mut scratch_headers: Vec<h1.Header>
     mut rt: daemon.DirectRuntime
+    mut shm_pool: ShmWorkerPool
     bk_store: std.sync.Mutex<store.Store>
     r2_store: std.sync.Mutex<engine.B4Store>
     mut sql_store: rowstore.RowStore
@@ -527,7 +533,7 @@ priv fn try_serve_one(
 ) -> u8 needs {
     hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random
 } {
-    if slot.rx.len() == 0u64 { return 0u8 }
+    if slot.in_flight || slot.rx.len() == 0u64 { return 0u8 }
 
     scratch_headers.clear()
     let meta = match h1.parse_request_head_into(slot.rx.view_of(), h1_limits, mut scratch_headers) {
@@ -645,7 +651,8 @@ priv fn try_serve_one(
         let r2_st = r2_store.with { r2 => r2.stats() }
         let sql_st = sql_store.stats()
         let tls_en = if tls_stats.enabled { 1u64 } else { 0u64 }
-        let prom = "# HELP bloodmist_vm_runs_total Total Petard hardware microVM executions.\n# TYPE bloodmist_vm_runs_total counter\nbloodmist_vm_runs_total ${rt.metrics.total_runs}\n# HELP bloodmist_kv_keys Current embedded bloodkey key count.\n# TYPE bloodmist_kv_keys gauge\nbloodmist_kv_keys ${kv_keys}\n# HELP bloodmist_kv_hits_total Embedded bloodkey hits.\n# TYPE bloodmist_kv_hits_total counter\nbloodmist_kv_hits_total ${kv_hits}\n# HELP bloodmist_kv_misses_total Embedded bloodkey misses.\n# TYPE bloodmist_kv_misses_total counter\nbloodmist_kv_misses_total ${kv_misses}\n# HELP bloodmist_r2_objects Current embedded b4 object count.\n# TYPE bloodmist_r2_objects gauge\nbloodmist_r2_objects ${r2_st.objects}\n# HELP bloodmist_r2_bytes Total embedded b4 stored bytes.\n# TYPE bloodmist_r2_bytes gauge\nbloodmist_r2_bytes ${r2_st.total_bytes}\n# HELP bloodmist_sql_databases Current embedded bloodrow SQLite databases.\n# TYPE bloodmist_sql_databases gauge\nbloodmist_sql_databases ${sql_st.databases}\n# HELP bloodmist_sql_queries_total Total embedded bloodrow SQL queries.\n# TYPE bloodmist_sql_queries_total counter\nbloodmist_sql_queries_total ${sql_st.queries_total}\n# HELP bloodmist_tls_enabled Whether native TLS 1.3 termination is active.\n# TYPE bloodmist_tls_enabled gauge\nbloodmist_tls_enabled ${tls_en}\n# HELP bloodmist_tls_handshakes_completed_total Completed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_completed_total counter\nbloodmist_tls_handshakes_completed_total ${tls_stats.handshakes_completed}\n# HELP bloodmist_tls_handshakes_failed_total Failed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_failed_total counter\nbloodmist_tls_handshakes_failed_total ${tls_stats.handshakes_failed}\n# HELP bloodmist_cron_runs_total Scheduled cron trigger executions.\n# TYPE bloodmist_cron_runs_total counter\nbloodmist_cron_runs_total ${trig_eng.stats.cron_runs_total}\n# HELP bloodmist_queue_enqueued_total Messages enqueued into bloodkey Streams.\n# TYPE bloodmist_queue_enqueued_total counter\nbloodmist_queue_enqueued_total ${trig_eng.stats.queue_enqueued_total}\n# HELP bloodmist_queue_processed_total Queue messages processed by microVM workers.\n# TYPE bloodmist_queue_processed_total counter\nbloodmist_queue_processed_total ${trig_eng.stats.queue_processed_total}\n# HELP bloodmist_rate_limited_total Requests rejected with HTTP 429.\n# TYPE bloodmist_rate_limited_total counter\nbloodmist_rate_limited_total ${trig_eng.stats.rate_limited_total}\n"
+        let eff_workers = if shm_pool.channels.len() > 0u64 { shm_pool.channels.len() } else { rt.pool_slots }
+        let prom = "# HELP bloodmist_vm_runs_total Total Petard hardware microVM executions.\n# TYPE bloodmist_vm_runs_total counter\nbloodmist_vm_runs_total ${rt.metrics.total_runs}\n# HELP bloodmist_pool_workers Active multi-core microVM worker slots.\n# TYPE bloodmist_pool_workers gauge\nbloodmist_pool_workers ${eff_workers}\n# HELP bloodmist_shm_dispatched_total Requests dispatched across lock-free mmap SHM worker pool.\n# TYPE bloodmist_shm_dispatched_total counter\nbloodmist_shm_dispatched_total ${shm_pool.dispatched_total}\n# HELP bloodmist_kv_keys Current embedded bloodkey key count.\n# TYPE bloodmist_kv_keys gauge\nbloodmist_kv_keys ${kv_keys}\n# HELP bloodmist_kv_hits_total Embedded bloodkey hits.\n# TYPE bloodmist_kv_hits_total counter\nbloodmist_kv_hits_total ${kv_hits}\n# HELP bloodmist_kv_misses_total Embedded bloodkey misses.\n# TYPE bloodmist_kv_misses_total counter\nbloodmist_kv_misses_total ${kv_misses}\n# HELP bloodmist_r2_objects Current embedded b4 object count.\n# TYPE bloodmist_r2_objects gauge\nbloodmist_r2_objects ${r2_st.objects}\n# HELP bloodmist_r2_bytes Total embedded b4 stored bytes.\n# TYPE bloodmist_r2_bytes gauge\nbloodmist_r2_bytes ${r2_st.total_bytes}\n# HELP bloodmist_r2_scrub_repairs_total Bit-rotted shards healed by b4 scrubber.\n# TYPE bloodmist_r2_scrub_repairs_total counter\nbloodmist_r2_scrub_repairs_total ${r2_st.scrub_repairs_total}\n# HELP bloodmist_sql_databases Current embedded bloodrow SQLite databases.\n# TYPE bloodmist_sql_databases gauge\nbloodmist_sql_databases ${sql_st.databases}\n# HELP bloodmist_sql_queries_total Total embedded bloodrow SQL queries.\n# TYPE bloodmist_sql_queries_total counter\nbloodmist_sql_queries_total ${sql_st.queries_total}\n# HELP bloodmist_sql_compacted_ops_total Replicated bloodrow op-log entries compacted.\n# TYPE bloodmist_sql_compacted_ops_total counter\nbloodmist_sql_compacted_ops_total ${sql_st.compacted_ops_total}\n# HELP bloodmist_tls_enabled Whether native TLS 1.3 termination is active.\n# TYPE bloodmist_tls_enabled gauge\nbloodmist_tls_enabled ${tls_en}\n# HELP bloodmist_tls_handshakes_completed_total Completed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_completed_total counter\nbloodmist_tls_handshakes_completed_total ${tls_stats.handshakes_completed}\n# HELP bloodmist_tls_handshakes_failed_total Failed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_failed_total counter\nbloodmist_tls_handshakes_failed_total ${tls_stats.handshakes_failed}\n# HELP bloodmist_cron_runs_total Scheduled cron trigger executions.\n# TYPE bloodmist_cron_runs_total counter\nbloodmist_cron_runs_total ${trig_eng.stats.cron_runs_total}\n# HELP bloodmist_queue_enqueued_total Messages enqueued into bloodkey Streams.\n# TYPE bloodmist_queue_enqueued_total counter\nbloodmist_queue_enqueued_total ${trig_eng.stats.queue_enqueued_total}\n# HELP bloodmist_queue_processed_total Queue messages processed by microVM workers.\n# TYPE bloodmist_queue_processed_total counter\nbloodmist_queue_processed_total ${trig_eng.stats.queue_processed_total}\n# HELP bloodmist_rate_limited_total Requests rejected with HTTP 429.\n# TYPE bloodmist_rate_limited_total counter\nbloodmist_rate_limited_total ${trig_eng.stats.rate_limited_total}\n"
         let pb = std.bytes.of_str(prom)
         let bv = Vec.with_capacity<u8>(pb.len())
         for i in 0u64..pb.len() { bv.push(pb[i]) }
@@ -696,12 +703,31 @@ priv fn try_serve_one(
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
-    // Built-in embedded `b4` R2 Object Store telemetry & zero-socket CRUD endpoints
+    // Built-in Multi-Core Worker Pool telemetry endpoint
+    if method == "GET" && req_path == "/v1/pool/stats" {
+        let shm_n = shm_pool.channels.len()
+        let pool_mode = if shm_n > 0u64 { "shm-pool" } else if rt.pool_slots > 1u64 { "kvm-inproc" } else { "direct" }
+        let eff_w = if shm_n > 0u64 { shm_n } else { rt.pool_slots }
+        let inproc_s = if hv.supports_inproc_pool() { "true" } else { "false" }
+        let j = "{\"ok\":true,\"mode\":\"${pool_mode}\",\"workers\":${eff_w},\"shm_workers\":${shm_n},\"inproc_pool_slots\":${rt.pool_slots},\"supports_inproc_pool\":${inproc_s},\"shm_dispatched_total\":${shm_pool.dispatched_total},\"shm_parallel_peak\":${shm_pool.parallel_peak},\"shm_inflight\":${shm_pool.inflight}}\n"
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, 200u32, "pool", now_ms)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+
+    // Built-in embedded `b4` R2 Object Store telemetry, scrub & zero-socket CRUD endpoints
     if method == "GET" && req_path == "/v1/r2/stats" {
         let st = r2_store.with { r2 => r2.stats() }
-        let j = "{\"backend\":\"b4-embedded\",\"mode\":\"direct\",\"buckets\":${st.buckets},\"objects\":${st.objects},\"total_bytes\":${st.total_bytes},\"rs_repairs_total\":${st.rs_repairs_total}}\n"
+        let j = "{\"backend\":\"b4-embedded\",\"mode\":\"direct\",\"buckets\":${st.buckets},\"objects\":${st.objects},\"total_bytes\":${st.total_bytes},\"rs_repairs_total\":${st.rs_repairs_total},\"scrub_runs_total\":${st.scrub_runs_total},\"scrub_shards_checked\":${st.scrub_shards_checked},\"scrub_repairs_total\":${st.scrub_repairs_total},\"stripe_bytes\":${st.stripe_bytes}}\n"
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "r2", now_ms)
+        return if sent_ok && keep_alive { 1u8 } else { 2u8 }
+    }
+    if method == "POST" && req_path == "/v1/r2/scrub" {
+        let rep = r2_store.with { mut r2 => r2.scrub_all() }
+        let j = "{\"ok\":true,\"objects_scrubbed\":${rep.objects_scrubbed},\"shards_checked\":${rep.shards_checked},\"corrupt_shards\":${rep.corrupt_shards},\"repaired_shards\":${rep.repaired_shards}}\n"
+        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, 200u32, "r2_scrub", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if req_path == "/r2" || req_path.starts_with("/r2/") {
@@ -716,7 +742,7 @@ priv fn try_serve_one(
     if method == "GET" && req_path == "/v1/sql/stats" {
         let st = sql_store.stats()
         let d1_f = if d1_compat { "true" } else { "false" }
-        let j = "{\"backend\":\"bloodrow-embedded\",\"mode\":\"direct\",\"d1_compat\":${d1_f},\"databases\":${st.databases},\"queries_total\":${st.queries_total},\"writes_total\":${st.writes_total},\"snapshots_total\":${st.snapshots_total}}\n"
+        let j = "{\"backend\":\"bloodrow-embedded\",\"mode\":\"direct\",\"d1_compat\":${d1_f},\"databases\":${st.databases},\"queries_total\":${st.queries_total},\"writes_total\":${st.writes_total},\"snapshots_total\":${st.snapshots_total},\"wal_frames_replicated\":${st.wal_frames_replicated},\"compacted_ops_total\":${st.compacted_ops_total},\"max_db_bytes\":${sql_store.config.max_db_bytes}}\n"
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "sql", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
@@ -827,13 +853,32 @@ priv fn try_serve_one(
     }
 
     // Direct Blood-to-Blood dispatch:
-    //   bloodbal/h1 -> petard DirectRuntime (HVF/KVM) -> bloodkey store.Store!
+    //   1. When `--workers N` SHM pool is active (macOS HVF) and the matched worker is stateless
+    //      compute, offload non-blockingly over lock-free `mmap` `hv.ShmChannel` so all N hardware
+    //      microVM child processes execute concurrently across CPU cores!
+    //   2. Otherwise execute inline in `rt.dispatch_with_storage` (on Linux KVM this round-robins
+    //      across N in-process hardware KVM microVMs!).
     let dreq = daemon.DirectRequest {
         method: method
         raw_target: raw_target
-        host: host
+        host: host.clone()
         headers_block: headers_block
         body: move body
+    }
+    if shm_pool.channels.len() > 0u64 && shm_pool_can_offload(rt, host, req_path) {
+        let smeta = ShmSubmitMeta {
+            client_idx: idx
+            keep_alive
+            rl_limit: rl_check.limit
+            rl_remaining: rl_check.remaining
+            child_tp: child_tp.clone()
+            now_ms
+        }
+        if shm_pool_try_submit(mut shm_pool, dreq, smeta) {
+            slot.in_flight = true
+            otel_finish_req(mut otel_rt, move otel_sp, 200u32, "shm_pool", now_ms)
+            return 3u8
+        }
     }
     let dresp = rt.dispatch_with_storage(
         dreq,
@@ -945,10 +990,13 @@ priv struct DirectOpts {
     admin_token: str
     rate_limit_rps: u64
     rate_limit_rpm: u64
+    workers: u64
+    sql_max_db_bytes: u64
+    sql_query_timeout_ms: u64
 }
 
 priv fn run_direct(opts: DirectOpts) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process
 } {
     let config_path = opts.config_path
     let bind_override = opts.bind_override
@@ -1003,21 +1051,24 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
         .None => if tls_enabled { 8443u16 } else { 8080u16 }
     }
 
-    // 1. Embedded `petard` DirectRuntime (pre-warms Apple Silicon HVF / Linux KVM microVM!)
+    // 1. Embedded `petard` DirectRuntime (pre-warms N in-process KVM VMs on Linux, or 1 HVF VM + N SHM workers on macOS!)
+    let eff_workers = if opts.workers == 0u64 { 1u64 } else { opts.workers }
     let rt = try {
-        daemon.DirectRuntime.load(move cfg, "bloodkey-embedded")?
+        daemon.DirectRuntime.load_pool(move cfg, "bloodkey-embedded", eff_workers)?
     } catch {
         daemon.DirectError { detail } => {
             std.sys.Stdio.eprintln("bloodmist: runtime init failed: ${detail}")
             return 1u8
         }
     }
+    let shm_pool = shm_pool_start(config_path, eff_workers)
 
     // 2. Non-blocking HTTP/1.1 or native TLS 1.3 TCP listener + `std.sys.Poll` (kqueue/epoll)
     let addr = try {
         std.sys.SocketAddr.parse_ip(bind, port)?
     } catch {
         std.Malformed { .. } => {
+            shm_pool_close(move shm_pool)
             daemon.DirectRuntime.close(move rt)
             std.sys.Stdio.eprintln("bloodmist: invalid bind address '${bind}:${port}'")
             return 2u8
@@ -1027,6 +1078,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
         std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 256i32, v6_only: .None })?
     } catch {
         std.sys.IoError { .. } => {
+            shm_pool_close(move shm_pool)
             daemon.DirectRuntime.close(move rt)
             std.sys.Stdio.eprintln("bloodmist: failed to listen on ${bind}:${port}")
             return 1u8
@@ -1039,6 +1091,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     } catch {
         std.sys.IoError { .. } => {
             std.sys.Net.close_quiet(move listener)
+            shm_pool_close(move shm_pool)
             daemon.DirectRuntime.close(move rt)
             std.sys.Stdio.eprintln("bloodmist: failed to open poller")
             return 1u8
@@ -1055,7 +1108,10 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     // 3. Embedded `bloodkey` Valkey Store + `b4` R2 Object Store + `bloodrow` SQLite Store (zero sockets!)
     let bk_store = std.sync.Mutex.new(store.Store.new(16u32))
     let r2_store = std.sync.Mutex.new(engine.B4Store.open(chunk.Config { data_dir: r2_dir.clone(), data_shards: 1u32, parity_shards: 0u32, storage_nodes: [] }, []))
-    let sql_store = rowstore.RowStore.open(rowstore.Config.local(sql_dir))
+    let sql_cfg = rowstore.Config.local(sql_dir)
+    sql_cfg.max_db_bytes = opts.sql_max_db_bytes
+    sql_cfg.query_timeout_ms = opts.sql_query_timeout_ms
+    let sql_store = rowstore.RowStore.open(sql_cfg)
     let d1_compat = opts.d1_compat
     if d1_compat {
         seed_d1_demo_db(mut sql_store)
@@ -1079,7 +1135,8 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     let tls_tag = if tls_enabled { ", tls=1.3" } else { "" }
     let d1_tag = if d1_compat { ", d1_compat=v4" } else { "" }
     let dev_tag = if opts.dev_mode { ", dev=hot-reload" } else if deploy_cfg.enabled { ", deploy=live" } else { "" }
-    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store + b4/engine + bloodrow/rowstore${tls_tag}${d1_tag}${dev_tag}) listening on ${scheme}://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
+    let pool_tag = if shm_pool.channels.len() > 0u64 { ", shm_workers=${shm_pool.channels.len()}" } else if rt.pool_slots > 1u64 { ", kvm_pool=${rt.pool_slots}" } else { "" }
+    let banner = "bloodmist ${BLOODMIST_VERSION} (direct blood-to-blood: bloodbal/h1 + petard/${abi.arch_name(hv.host_arch())} + bloodkey/store + b4/engine + bloodrow/rowstore${tls_tag}${d1_tag}${dev_tag}${pool_tag}) listening on ${scheme}://${bind}:${port} (apps=${rt.apps.len()}, zero-sockets, mapped=${rt.metrics.mapped_kb}KB)\n"
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(banner))?; true } catch { std.sys.IoError { .. } => false }
 
     let slots = Vec.with_capacity<ClientSlot>(MAX_CLIENTS)
@@ -1091,13 +1148,17 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
 
     while true {
         events.clear()
+        let wait_ns: u64 = if shm_pool.inflight > 0u64 { 500_000u64 } else { 250_000_000u64 }
         let _ = try {
-            std.sys.Poll.wait(mut poll, mut events, .Some(250_000_000u64))?
+            std.sys.Poll.wait(mut poll, mut events, .Some(wait_ns))?
             true
         } catch {
             std.sys.IoError { .. } => false
         }
         let now_ms = std.sys.Clock.now() / 1_000_000u64
+        if shm_pool.inflight > 0u64 {
+            shm_pool_drain_replies(mut shm_pool, mut slots, mut tls_rt, mut poll, now_ms)
+        }
         let prev_reloads = dev_watcher.reloads_total
         dev_watcher_poll(mut dev_watcher, mut rt, now_ms)
         if dev_watcher.reloads_total != prev_reloads {
@@ -1137,6 +1198,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                                 slots[si].is_tls = tls_enabled
                                 slots[si].tls_handshaking = tls_enabled
                                 slots[si].close_after_flush = false
+                                slots[si].in_flight = false
                                 slots[si].wire_rx.clear()
                                 slots[si].wire_tx.clear()
                                 slots[si].rx.clear()
@@ -1250,13 +1312,16 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
 
                 // Serve all complete pipelined/keep-alive requests buffered in `slots[si].rx`
                 let close_after = slots[si].close_after_flush
-                if !dead && !slots[si].tls_handshaking {
+                if !dead && !slots[si].tls_handshaking && !slots[si].in_flight {
                     while !close_after {
-                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, r2_store, mut sql_store, d1_compat, deploy_cfg, mut trig_eng, rl_cfg, tls_stats, mut otel_rt, now_ms)
-                        if st == 0u8 { break }
+                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, mut shm_pool, bk_store, r2_store, mut sql_store, d1_compat, deploy_cfg, mut trig_eng, rl_cfg, tls_stats, mut otel_rt, now_ms)
+                        if st == 0u8 || st == 3u8 { break }
                         else if st == 1u8 { slots[si].last_active_ms = now_ms }
                         else { close_after = true }
                     }
+                }
+                if shm_pool.inflight > 0u64 {
+                    shm_pool_drain_replies(mut shm_pool, mut slots, mut tls_rt, mut poll, now_ms)
                 }
 
                 if close_after && slots[si].is_tls && !slots[si].wire_tx.is_empty() && !dead {
@@ -1301,6 +1366,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     let _ = std.sync.Mutex.into_inner(move bk_store)
     let _ = std.sync.Mutex.into_inner(move r2_store)
     rowstore.RowStore.close(move sql_store)
+    shm_pool_close(move shm_pool)
     daemon.DirectRuntime.close(move rt)
     0u8
 }
@@ -1322,6 +1388,11 @@ pub fn main() -> u8 {
         let admin_token = ""
         let rate_limit_rps = 0u64
         let rate_limit_rpm = 0u64
+        let workers = 1u64
+        let sql_max_db_bytes = 0u64
+        let sql_query_timeout_ms = 0u64
+        let worker_shm_path = ""
+        let worker_id = 0u64
 
         let i: u64 = 0u64
         if args.len() > 0u64 && args[0u64] == "dev" {
@@ -1373,13 +1444,32 @@ pub fn main() -> u8 {
             } else if a == "--rate-limit-rpm" && i + 1u64 < args.len() {
                 match parse_u64_arg(args[i + 1u64]) { .Some(v) => rate_limit_rpm = v, .None => {} }
                 i = i + 2u64
+            } else if (a == "--workers" || a == "-w") && i + 1u64 < args.len() {
+                match parse_u64_arg(args[i + 1u64]) { .Some(v) => workers = v, .None => {} }
+                i = i + 2u64
+            } else if a == "--sql-max-db-bytes" && i + 1u64 < args.len() {
+                match parse_u64_arg(args[i + 1u64]) { .Some(v) => sql_max_db_bytes = v, .None => {} }
+                i = i + 2u64
+            } else if a == "--sql-query-timeout-ms" && i + 1u64 < args.len() {
+                match parse_u64_arg(args[i + 1u64]) { .Some(v) => sql_query_timeout_ms = v, .None => {} }
+                i = i + 2u64
+            } else if a == "--worker-shm" && i + 1u64 < args.len() {
+                worker_shm_path = args[i + 1u64].clone()
+                i = i + 2u64
+            } else if a == "--worker-id" && i + 1u64 < args.len() {
+                worker_id = try { std.num.parse_u64(args[i + 1u64])? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+                i = i + 2u64
             } else if a == "--help" || a == "-h" {
-                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Workers + KV + Object Store + SQLite Host\nUsage: bloodmist [dev] [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--r2-data .bloodmist_r2] [--sql-data .bloodmist_sql] [--tls-cert cert.pem --tls-key key.pem] [--tls-handshake-timeout-ms 10000] [--d1-compat] [--enable-deploy] [--admin-token TOK] [--rate-limit-rps N] [--rate-limit-rpm N]\n"
+                let help = "bloodmist ${BLOODMIST_VERSION} — Direct Blood-to-Blood Workers + KV + Object Store + SQLite Host\nUsage: bloodmist [dev] [--config config/workers.toml] [--bind 127.0.0.1] [--port 8080] [--workers N] [--r2-data .bloodmist_r2] [--sql-data .bloodmist_sql] [--sql-max-db-bytes N] [--sql-query-timeout-ms MS] [--tls-cert cert.pem --tls-key key.pem] [--tls-handshake-timeout-ms 10000] [--d1-compat] [--enable-deploy] [--admin-token TOK] [--rate-limit-rps N] [--rate-limit-rpm N]\n"
                 let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(help))?; true } catch { std.sys.IoError { .. } => false }
                 return 0u8
             } else {
                 i = i + 1u64
             }
+        }
+
+        if !worker_shm_path.is_empty() {
+            return run_shm_worker(worker_shm_path, config_path, worker_id)
         }
 
         run_direct(DirectOpts {
@@ -1397,6 +1487,9 @@ pub fn main() -> u8 {
             admin_token,
             rate_limit_rps,
             rate_limit_rpm,
+            workers,
+            sql_max_db_bytes,
+            sql_query_timeout_ms,
         })
     }
 }

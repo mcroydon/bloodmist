@@ -1,0 +1,346 @@
+/// Multi-Core Lock-Free `mmap` Shared-Memory Worker Pool (`--workers N`) for `bloodmist`.
+///
+/// - On **Linux `/dev/kvm`**, `DirectRuntime.load_pool(..., workers)` creates `N` independent
+///   in-process hardware VMs directly (`KVM_CREATE_VM` x N).
+/// - On **macOS Apple Silicon Hypervisor.framework** (where `hv_vm_create()` is process-scoped),
+///   `ShmWorkerPool` spawns `N` child `bloodmist --worker-shm <ring>` processes communicating
+///   over cache-line-aligned C11 atomic `mmap` shared-memory rings (`hv.ShmChannel`) with zero
+///   TCP/Unix-socket framing overhead, enabling true multi-core parallel microVM execution!
+namespace bloodmist
+
+priv const SHM_SLOT_CAP: u64 = 4_194_304u64 // 4 MiB per direction
+priv const SHM_READY_FLAG: u32 = 1u32
+priv const SHM_REQ_FLAG: u32 = 2u32
+
+priv struct ShmSlotMeta {
+    pid: i32
+    busy: bool
+    client_idx: u64
+    keep_alive: bool
+    rl_limit: u64
+    rl_remaining: u64
+    child_tp: str
+    started_ms: u64
+}
+
+priv linear struct ShmWorkerPool {
+    channels: Vec<hv.ShmChannel>
+    meta: Vec<ShmSlotMeta>
+    next_rr: u64
+    inflight: u64
+    dispatched_total: u64
+    parallel_peak: u64
+}
+
+priv struct ShmSubmitMeta {
+    client_idx: u64
+    keep_alive: bool
+    rl_limit: u64
+    rl_remaining: u64
+    child_tp: str
+    now_ms: u64
+}
+
+priv fn shm_pool_empty() -> ShmWorkerPool {
+    ShmWorkerPool {
+        channels: Vec.new_linear<hv.ShmChannel>()
+        meta: Vec.new<ShmSlotMeta>()
+        next_rr: 0u64
+        inflight: 0u64
+        dispatched_total: 0u64
+        parallel_peak: 0u64
+    }
+}
+
+priv fn shm_pool_close(move pool: ShmWorkerPool) needs { hv.Sys } {
+    let ShmWorkerPool { channels, meta, .. } = move pool
+    Vec.drain_with(move channels) { move ch =>
+        hv.ShmChannel.close_and_unlink(move ch)
+    }
+    for i in 0u64..meta.len() {
+        if meta[i].pid > 0i32 {
+            hv.stop_worker_process(meta[i].pid)
+        }
+    }
+}
+
+/// Spawns `count` child `bloodmist --worker-shm` processes on platforms where hardware VMs are
+/// process-scoped (macOS HVF). Returns an empty pool on Linux KVM or when `count <= 1`.
+priv fn shm_pool_start(config_path: str, count: u64) -> ShmWorkerPool needs {
+    hv.Sys, std.sys.Process, std.sys.Stdio
+} {
+    if count <= 1u64 || hv.supports_inproc_pool() {
+        return shm_pool_empty()
+    }
+    let eff_count = if count > 16u64 { 16u64 } else { count }
+    let self_res: Result<str, std.sys.IoError> = try { .Ok(std.sys.Process.self_path()?) } catch { e => .Err(e) }
+    let .Ok(self_exe) = self_res else {
+        std.sys.Stdio.eprintln("bloodmist: cannot resolve self_path for SHM worker pool; running single-worker")
+        return shm_pool_empty()
+    }
+
+    let parent_pid = std.sys.Process.pid()
+    let channels = Vec.new_linear<hv.ShmChannel>()
+    let meta = Vec.with_capacity<ShmSlotMeta>(eff_count)
+
+    for wi in 0u64..eff_count {
+        let ring_path = "/tmp/bloodmist-shm-${parent_pid}-w${wi}.ring"
+        let ch_res: Result<hv.ShmChannel, hv.Error> = try {
+            .Ok(hv.ShmChannel.create(ring_path, SHM_SLOT_CAP)?)
+        } catch { e => .Err(e) }
+        let .Ok(ch) = move ch_res else {
+            std.sys.Stdio.eprintln("bloodmist: shm_create failed for worker ${wi}")
+            shm_pool_close(ShmWorkerPool { channels: move channels, meta, next_rr: 0u64, inflight: 0u64, dispatched_total: 0u64, parallel_peak: 0u64 })
+            return shm_pool_empty()
+        }
+
+        let argv: Vec<str> = [
+            self_exe.clone(),
+            "--worker-shm",
+            ring_path,
+            "--config",
+            config_path.clone(),
+            "--worker-id",
+            "${wi}",
+        ]
+        let pid_res: Result<i32, hv.Error> = try { .Ok(hv.spawn_worker_process(argv)?) } catch { e => .Err(e) }
+        match pid_res {
+            .Ok(pid) => {
+                channels.push_linear(move ch)
+                meta.push(ShmSlotMeta {
+                    pid
+                    busy: false
+                    client_idx: 0u64
+                    keep_alive: false
+                    rl_limit: 0u64
+                    rl_remaining: 0u64
+                    child_tp: ""
+                    started_ms: 0u64
+                })
+            }
+            .Err(_) => {
+                hv.ShmChannel.close_and_unlink(move ch)
+                std.sys.Stdio.eprintln("bloodmist: spawn_worker_process failed for worker ${wi}")
+                shm_pool_close(ShmWorkerPool { channels: move channels, meta, next_rr: 0u64, inflight: 0u64, dispatched_total: 0u64, parallel_peak: 0u64 })
+                return shm_pool_empty()
+            }
+        }
+    }
+
+    // Verify all child workers booted their hardware HVF microVMs and replied over SHM!
+    let ping = std.bytes.of_str("ready?")
+    for wi in 0u64..channels.len() {
+        let ready = try {
+            let _ = channels[wi].call(ping, SHM_READY_FLAG, 5000u32)?
+            true
+        } catch {
+            hv.Error { .. } => false
+        }
+        if !ready {
+            std.sys.Stdio.eprintln("bloodmist: SHM worker ${wi} failed readiness handshake")
+            shm_pool_close(ShmWorkerPool { channels: move channels, meta, next_rr: 0u64, inflight: 0u64, dispatched_total: 0u64, parallel_peak: 0u64 })
+            return shm_pool_empty()
+        }
+    }
+
+    ShmWorkerPool {
+        channels: move channels
+        meta
+        next_rr: 0u64
+        inflight: 0u64
+        dispatched_total: 0u64
+        parallel_peak: 0u64
+    }
+}
+
+/// Returns `true` if `req_path` routes to a stateless compute worker (`allow_kv/r2/sql == false`)
+/// eligible for lock-free multi-process SHM offload without splitting in-process storage state.
+priv fn shm_pool_can_offload(rt: daemon.DirectRuntime, host: str, req_path: str) -> bool {
+    if req_path.starts_with("/v1/") || req_path == "/health" || req_path == "/metrics" {
+        return false
+    }
+    let best_idx: Option<u64> = .None
+    let best_len: u64 = 0u64
+    for i in 0u64..rt.apps.len() {
+        let a = rt.apps[i]
+        if !a.host_match.is_empty() && a.host_match != host { continue }
+        if !a.route_prefix.is_empty() && req_path.starts_with(a.route_prefix) {
+            let plen = std.bytes.of_str(a.route_prefix).len()
+            if best_idx.is_none() || plen > best_len {
+                best_idx = .Some(i)
+                best_len = plen
+            }
+        }
+    }
+    match best_idx {
+        .Some(idx) => {
+            let a = rt.apps[idx]
+            a.kind != .Static && !a.pol.allow_kv && !a.pol.allow_r2 && !a.pol.allow_sql
+        }
+        .None => false
+    }
+}
+
+/// Submits a parsed `DirectRequest` non-blockingly to an idle SHM child worker process.
+priv fn shm_pool_try_submit(
+    mut pool: ShmWorkerPool
+    dreq: daemon.DirectRequest
+    smeta: ShmSubmitMeta
+) -> bool needs { hv.Sys } {
+    let n = pool.channels.len()
+    if n == 0u64 { return false }
+    let start = pool.next_rr % n
+    let idle_idx: Option<u64> = for step in 0u64..n {
+        let wi = (start + step) % n
+        if !pool.meta[wi].busy { break .Some(wi) }
+    } else {
+        .None
+    }
+    let .Some(wi) = idle_idx else { return false }
+
+    let encoded = daemon.encode_direct_request_shm(dreq)
+    let ok = try {
+        pool.channels[wi].submit(encoded, SHM_REQ_FLAG)?
+        true
+    } catch {
+        hv.Error { .. } => false
+    }
+    if !ok { return false }
+
+    pool.meta[wi].busy = true
+    pool.meta[wi].client_idx = smeta.client_idx
+    pool.meta[wi].keep_alive = smeta.keep_alive
+    pool.meta[wi].rl_limit = smeta.rl_limit
+    pool.meta[wi].rl_remaining = smeta.rl_remaining
+    pool.meta[wi].child_tp = smeta.child_tp.clone()
+    pool.meta[wi].started_ms = smeta.now_ms
+    pool.next_rr = (wi + 1u64) % n
+    pool.inflight = pool.inflight + 1u64
+    pool.dispatched_total = pool.dispatched_total + 1u64
+    if pool.inflight > pool.parallel_peak {
+        pool.parallel_peak = pool.inflight
+    }
+    true
+}
+
+/// Non-blockingly drains completed replies from all busy SHM worker slots and writes HTTP
+/// responses back to their waiting client sockets.
+priv fn shm_pool_drain_replies(
+    mut pool: ShmWorkerPool
+    mut slots: Vec<ClientSlot>
+    mut tls_rt: TlsRuntime
+    mut poll: std.sys.Poller
+    now_ms: u64
+) needs { hv.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let n = pool.channels.len()
+    for wi in 0u64..n {
+        if !pool.meta[wi].busy { continue }
+        let collect_res: Result<Option<hv.ShmMessage>, hv.Error> = try {
+            .Ok(pool.channels[wi].try_collect(SHM_SLOT_CAP)?)
+        } catch { e => .Err(e) }
+        match collect_res {
+            .Ok(.None) => {}
+            .Ok(.Some(msg)) => {
+                let cidx = pool.meta[wi].client_idx
+                let ka = pool.meta[wi].keep_alive
+                let rlim = pool.meta[wi].rl_limit
+                let rrem = pool.meta[wi].rl_remaining
+                let ctp = pool.meta[wi].child_tp.clone()
+                pool.meta[wi].busy = false
+                if pool.inflight > 0u64 { pool.inflight = pool.inflight - 1u64 }
+
+                if cidx < slots.len() && slots[cidx].alive {
+                    slots[cidx].in_flight = false
+                    slots[cidx].last_active_ms = now_ms
+                    let dresp = match daemon.decode_direct_response_shm(msg.payload) {
+                        .Some(r) => r
+                        .None => json_resp(500u32, "500 Internal Server Error", "{\"error\":\"shm_decode_failed\"}\n")
+                    }
+                    if rlim > 0u64 {
+                        dresp.extra_headers = "${dresp.extra_headers}X-RateLimit-Limit: ${rlim}\r\nX-RateLimit-Remaining: ${rrem}\r\n"
+                    }
+                    if !ctp.is_empty() {
+                        dresp.extra_headers = "${dresp.extra_headers}traceparent: ${ctp}\r\n"
+                    }
+                    let sent_ok = send_direct_resp(mut slots[cidx], mut tls_rt, cidx, dresp, ka)
+                    if !sent_ok || !ka {
+                        if slots[cidx].is_tls && !slots[cidx].wire_tx.is_empty() && sent_ok {
+                            slots[cidx].close_after_flush = true
+                            sync_slot_poll_interest(mut poll, cidx, slots[cidx])
+                        } else {
+                            close_slot(mut slots, mut tls_rt, mut poll, cidx)
+                        }
+                    } else if slots[cidx].is_tls {
+                        sync_slot_poll_interest(mut poll, cidx, slots[cidx])
+                    }
+                }
+            }
+            .Err(_) => {
+                let cidx = pool.meta[wi].client_idx
+                pool.meta[wi].busy = false
+                if pool.inflight > 0u64 { pool.inflight = pool.inflight - 1u64 }
+                if cidx < slots.len() && slots[cidx].alive {
+                    slots[cidx].in_flight = false
+                    send_simple_err(mut slots[cidx], mut tls_rt, cidx, "502 Bad Gateway", "{\"error\":\"shm_worker_failed\"}\n")
+                    close_slot(mut slots, mut tls_rt, mut poll, cidx)
+                }
+            }
+        }
+    }
+}
+
+/// Child process entrypoint (`bloodmist --worker-shm <ring> --config <manifest> --worker-id <id>`):
+/// owns its own dedicated Apple Silicon HVF / Linux KVM microVM and serves requests directly
+/// out of shared memory with zero TCP/Unix-socket I/O.
+priv fn run_shm_worker(shm_path: str, config_path: str, worker_id: u64) -> u8 needs {
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio
+} {
+    let text = try { std.sys.Fs.read_text(config_path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bloodmist worker ${worker_id}: cannot read '${config_path}'"); return 1u8 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("bloodmist worker ${worker_id}: invalid UTF-8"); return 1u8 }
+    }
+    let cfg = try { daemon.parse_manifest(text)? } catch {
+        daemon.ManifestError { detail } => { std.sys.Stdio.eprintln("bloodmist worker ${worker_id}: manifest error: ${detail}"); return 2u8 }
+    }
+    let rt = try { daemon.DirectRuntime.load(move cfg, "shm-worker")? } catch {
+        daemon.DirectError { detail } => { std.sys.Stdio.eprintln("bloodmist worker ${worker_id}: VM init failed: ${detail}"); return 1u8 }
+    }
+    let ch_res: Result<hv.ShmChannel, hv.Error> = try { .Ok(hv.ShmChannel.open(shm_path, SHM_SLOT_CAP)?) } catch { e => .Err(e) }
+    let .Ok(ch) = move ch_res else {
+        daemon.DirectRuntime.close(move rt)
+        std.sys.Stdio.eprintln("bloodmist worker ${worker_id}: failed to open SHM '${shm_path}'")
+        return 1u8
+    }
+
+    let ready_bytes = std.bytes.of_str("ready")
+    while true {
+        let poll_res: Result<Option<hv.ShmMessage>, hv.Error> = try {
+            .Ok(ch.poll_request(50u32)?)
+        } catch { e => .Err(e) }
+        match poll_res {
+            .Ok(.None) => {}
+            .Ok(.Some(msg)) => {
+                if msg.code == SHM_READY_FLAG {
+                    let _ = try { ch.send_reply(200u32, ready_bytes)?; true } catch { hv.Error { .. } => false }
+                } else {
+                    let dresp = match daemon.decode_direct_request_shm(msg.payload) {
+                        .Some(dreq) => {
+                            let r = rt.dispatch(dreq, { _k, _c => .None }, { _k, _v => false })
+                            r.extra_headers = "${r.extra_headers}X-Bloodmist-Worker: shm-${worker_id}\r\n"
+                            r
+                        }
+                        .None => json_resp(400u32, "400 Bad Request", "{\"error\":\"shm_req_decode_failed\"}\n")
+                    }
+                    let sc = dresp.status_code
+                    let enc = daemon.encode_direct_response_shm(dresp)
+                    let _ = try { ch.send_reply(sc, enc)?; true } catch { hv.Error { .. } => false }
+                }
+            }
+            .Err(_) => break
+        }
+    }
+
+    hv.ShmChannel.close(move ch)
+    daemon.DirectRuntime.close(move rt)
+    0u8
+}

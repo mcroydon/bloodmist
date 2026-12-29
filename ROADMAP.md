@@ -20,8 +20,8 @@
 - [x] **Cron & `bloodkey` Stream Queue triggers:** schedule-driven microVM execution (`crons = ["@every ...", "*/N * * * *"]`) and in-process `bloodkey` Streams (`POST /v1/queues/<q>/messages` → `XADD` → microVM consumer dispatch → `XDEL`) + `/v1/triggers/stats`
 - [x] **Edge rate limiting:** embedded `bloodkey`-backed atomic fixed-window rate limits (`--rate-limit-rps`, `--rate-limit-rpm`, per-app `rate_limit_rpm`, `429 Too Many Requests` + `Retry-After` + `X-RateLimit-*`, `tools/triggers_ratelimit_probe.py`, `6/6`)
 
-## Next Horizons — Multi-Core Single-Binary Scale & Distributed Durability
-- [ ] **Linux `/dev/kvm` in-process N-VM pool:** create `N` independent hardware VMs (`KVM_CREATE_VM`) concurrently inside single-binary `bloodmist`
-- [ ] **macOS Apple Silicon HVF zero-copy shared-memory IPC:** lock-free `mmap` shared-memory ring buffer + kqueue/pipe wakeup across `N` child HVF worker processes on macOS
-- [ ] **Linux ARM64 `/dev/kvm` support** (via `petard`) for AWS Graviton, Ampere, and ARM64 edge nodes
-- [ ] **Large-object `b4` striping & `bloodrow` WAL-frame streaming integration** as upstream storage daemons land streaming multi-stripe RS and WAL-frame replication
+## v0.5.6 — Multi-Core MicroVM Pool, Lock-Free SHM IPC & Storage Hardening ✅ (Current: v0.5.6)
+- [x] **Multi-core single-binary scaling (`--workers N`, `app/bloodmist/shm_pool.blood`):**
+  - Linux `/dev/kvm`: in-process N-VM hardware pool via `petard v0.3.5` `DirectRuntime.load_pool` (`KVM_CREATE_VM` × N) + full Linux ARM64 `/dev/kvm` support
+  - macOS Apple Silicon HVF: lock-free C11 atomic `mmap` shared-memory ring IPC (`hv.ShmChannel`) across `N` child `bloodmist --worker-shm` processes with non-blocking reactor dispatch, `/v1/pool/stats`, and `tools/multicore_probe.py`
+- [x] **Storage & database hardening (`b4 v0.3.1` + `bloodrow v0.3.2`):** bounded 4 MiB RS striping & proactive bit-rot scrubber (`POST /v1/r2/scrub`, `/v1/r2/stats`, `/metrics`), plus `bloodrow` `BLRF` WAL-frame replication, automatic `bloodpact` op-log compaction, and per-tenant `--sql-max-db-bytes` / `--sql-query-timeout-ms` quotas (`/v1/sql/stats`, `413` on quota exceeded)
