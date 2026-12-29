@@ -103,7 +103,14 @@ priv fn curl_row(label: str, cmd: str, mut v: web.View<web.NoMsg>) {
     }
 }
 
-priv fn home_page(css_url: str, island_wasm: str, canonical: str) -> web.Document {
+priv struct HomeCtx {
+    origin: str
+    css_url: str
+    island_wasm: str
+    canonical: str
+}
+
+priv fn home_page(ctx: HomeCtx) -> web.Document {
     let v = web.View.new<web.NoMsg>()
     v.main_el { v =>
         v.class("page")
@@ -123,7 +130,7 @@ priv fn home_page(css_url: str, island_wasm: str, canonical: str) -> web.Documen
             v.h2 { v => v.text("Live Edge Console (blood-web wasm32 island)") }
             v.p { v => v.class("muted"); v.text("Every button below fires a real HTTP request through bloodbal -> Unix socket -> petard hardware microVM -> bloodkey.") }
             v.island_of<web.NoMsg, console_island.State, console_island.Msg>(
-                web.IslandSpec { name: "edge-console", src: island_wasm.clone(), trigger: .Load, state: "" },
+                web.IslandSpec { name: "edge-console", src: ctx.island_wasm.clone(), trigger: .Load, state: "" },
                 console_island.State.initial,
                 console_island.draw,
             )
@@ -140,11 +147,11 @@ priv fn home_page(css_url: str, island_wasm: str, canonical: str) -> web.Documen
         v.section { v =>
             v.class("panel")
             v.h2 { v => v.text("Try the Edge Services from CLI") }
-            curl_row("Blood-Wasm Counter (KV)", "curl -X POST http://127.0.0.1:8080/api/counter", mut v)
-            curl_row("URL Shortener (201 -> 302)", "curl -X POST -d 'blood=https://blood-lang.org' http://127.0.0.1:8080/go && curl -i http://127.0.0.1:8080/go/blood", mut v)
-            curl_row("Lua Isolated MicroVM", "curl -X POST -d 'edge-test' 'http://127.0.0.1:8080/api/lua?env=dev'", mut v)
-            curl_row("Native SHA-256 MicroVM", "curl -X POST -d 'bloodmist' http://127.0.0.1:8080/api/sha256", mut v)
-            curl_row("blood-web Edge Worker", "curl http://127.0.0.1:8080/edge/ping", mut v)
+            curl_row("Blood-Wasm Counter (KV)", "curl -X POST ${ctx.origin}/api/counter", mut v)
+            curl_row("URL Shortener (201 -> 302)", "curl -X POST -d 'blood=https://blood-lang.org' ${ctx.origin}/go && curl -i ${ctx.origin}/go/blood", mut v)
+            curl_row("Lua Isolated MicroVM", "curl -X POST -d 'edge-test' '${ctx.origin}/api/lua?env=dev'", mut v)
+            curl_row("Native SHA-256 MicroVM", "curl -X POST -d 'bloodmist' ${ctx.origin}/api/sha256", mut v)
+            curl_row("blood-web Edge Worker", "curl ${ctx.origin}/edge/ping", mut v)
         }
 
         draw_footer(mut v)
@@ -152,8 +159,8 @@ priv fn home_page(css_url: str, island_wasm: str, canonical: str) -> web.Documen
     let h = base_head(PageMeta {
         title: "bloodmist — Pure-Blood Edge Workers Stack",
         desc: "Self-hosted Cloudflare Workers mini-stack built in 100% Blood: bloodbal + petard + bloodkey + blood-web.",
-        canonical: canonical.clone(),
-        css_url: css_url.clone(),
+        canonical: ctx.canonical.clone(),
+        css_url: ctx.css_url.clone(),
     })
     h.theme_init = true
     web.Document.from_view(move h, v)
@@ -172,7 +179,7 @@ priv fn about_page(css_url: str, canonical: str) -> web.Document {
             v.h2 { v => v.text("Request Flow") }
             v.pre { v =>
                 v.class("console__output")
-                v.code { v => v.text("Browser / curl\n  -> bloodbal (127.0.0.1:8080, HTTP/1.1 reverse proxy)\n  -> Unix domain socket (/tmp/bloodmist-petard.sock)\n  -> petard daemon (--workers 4 hardware microVM pool)\n       ├── /            -> edge_router.wasm (blood-web WorkerAction + static dist/)\n       ├── /api/counter -> api_counter.wasm (Blood-to-Wasm + bloodkey KV)\n       ├── /go/*        -> shortener.wasm   (Blood-to-Wasm 201/302 + bloodkey KV)\n       ├── /api/lua     -> hello.lua        (Lua microVM + isolated KV namespace)\n       └── /api/sha256  -> sha256.bin       (Bare-metal native C microVM)\n  -> bloodkey (127.0.0.1:6379, RESP2 KV with petard:<app>: isolation)") }
+                v.code { v => v.text("Browser / curl (HTTP/1.1 Keep-Alive)\n  -> bloodbal (HTTP/1.1 reverse proxy or direct bloodbal/h1 ingress)\n  -> petard (Apple Silicon HVF / Linux KVM microVM snapshot runtime)\n       ├── /            -> edge_router.wasm (live blood-web SSR + static dist/)\n       ├── /api/counter -> api_counter.wasm (Blood-to-Wasm + bloodkey KV)\n       ├── /go/*        -> shortener.wasm   (Blood-to-Wasm 201/302 + bloodkey KV)\n       ├── /api/lua     -> hello.lua        (Lua microVM + isolated KV namespace)\n       └── /api/sha256  -> sha256.bin       (Bare-metal native C microVM)\n  -> bloodkey (embedded in-process store.Store or standalone RESP2 server)") }
             }
             v.p { v => v.a("/") { v => v.text("<- Back to Live Edge Console") } }
         }
@@ -212,18 +219,25 @@ priv fn run_build() -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fai
     let out_dir = if args.len() > 0u64 { args[0u64].clone() } else { "target/dist" }
 
     let site = web_build.Site.new(out_dir)
-    site.origin = "http://127.0.0.1:8080"
+    let env_origin = std.sys.Env.var("BLOODMIST_ORIGIN") ?? ""
+    site.origin = env_origin.clone()
     site.runtime_file = "web/runtime/blood-dom.min.js"
 
     let css_url = site.add_asset("styles.css", "web/site/styles.css")?
     let island_url = site.add_asset("console_island.wasm", "target/console_island.wasm")?
 
-    site.add_page("/", home_page(css_url, island_url, site.canonical("/")))
+    let cli_origin = if !env_origin.is_empty() { env_origin.clone() } else { "http://localhost:8080" }
+    site.add_page("/", home_page(HomeCtx { origin: cli_origin, css_url: css_url.clone(), island_wasm: island_url.clone(), canonical: site.canonical("/") }))
     site.add_page("/about", about_page(css_url, site.canonical("/about/")))
     site.add_page("/404.html", not_found_page(css_url))
     site.add_raw("llms.txt", "# bloodmist\n\nPure-Blood Cloudflare Workers mini-stack: bloodbal + petard + bloodkey + blood-web.\n")
 
     let rep = site.build()?
+
+    // Emit hashed asset URLs so `edge_router.wasm` can perform live dynamic SSR for any Host/port!
+    let gen_src = "/// Auto-generated by `bloodmist_site` during `./scripts/build.sh`.\nnamespace edge_router\n\npub const CSS_URL: str = \"${css_url}\"\npub const ISLAND_URL: str = \"${island_url}\"\npub const RUNTIME_URL: str = \"${rep.runtime_url}\"\n"
+    std.sys.write_text("workers/edge_router/assets_gen.blood", gen_src)?
+
     std.sys.Stdio.write_out(rep.format_table())?
     true
 }

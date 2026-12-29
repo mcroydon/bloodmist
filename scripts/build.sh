@@ -29,17 +29,17 @@ echo "==> Locking & checking Bloodmist workspace..."
 "$BLOOD_BIN" check --all-errors
 "$BLOOD_BIN" lint
 
+echo "==> Compiling blood-web interactive wasm32 island..."
+BLOOD_CPU=-mno-simd128 "$BLOOD_BIN" build console_island.root -o target/console_island.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+
+echo "==> Building blood-web static assets & generating edge_router asset manifest -> target/dist/..."
+"$BLOOD_BIN" build bloodmist_site.main -o target/site-builder
+./target/site-builder target/dist
+
 echo "==> Compiling Blood-to-Wasm backend workers (pure Wasm 1.0 MVP)..."
 BLOOD_CPU=-mno-simd128 "$BLOOD_BIN" build edge_router.root -o target/edge_router.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
 BLOOD_CPU=-mno-simd128 "$BLOOD_BIN" build api_counter.handle -o target/api_counter.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
 BLOOD_CPU=-mno-simd128 "$BLOOD_BIN" build shortener.handle -o target/shortener.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
-
-echo "==> Compiling blood-web interactive wasm32 island..."
-BLOOD_CPU=-mno-simd128 "$BLOOD_BIN" build console_island.root -o target/console_island.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
-
-echo "==> Building blood-web SSR + static site -> target/dist/..."
-"$BLOOD_BIN" build bloodmist_site.main -o target/site-builder
-./target/site-builder target/dist
 
 echo "==> Building single-binary Direct Blood-to-Blood host -> target/bloodmist..."
 "$BLOOD_BIN" build bloodmist.main --opt 3 --lto thin -o target/bloodmist

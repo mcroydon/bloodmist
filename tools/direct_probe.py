@@ -82,10 +82,17 @@ def main():
             st, h, b = req(ka, "GET", "/")
             html = b.decode("utf-8", errors="replace")
             m = re.search(r'(/assets/console_island[.-][a-f0-9]+\.wasm)', html)
+            dyn_origin = f"http://127.0.0.1:{port}"
             check(
-                "direct:blood_web_home_ssr_and_csp",
-                st == 200 and h.get("x-bloodmist-mode") == "direct" and h.get("x-bloodmist-edge") == "blood-web-wasm" and "Aerosolized edge compute" in html and m is not None,
-                f"status={st} via={h.get('via')} island={m.group(1) if m else None}",
+                "direct:blood_web_home_ssr_and_dynamic_origin",
+                st == 200
+                and h.get("x-bloodmist-mode") == "direct"
+                and h.get("x-bloodmist-edge") == "blood-web-wasm"
+                and "Aerosolized edge compute" in html
+                and f"{dyn_origin}/api/counter" in html
+                and "127.0.0.1:8080" not in html
+                and m is not None,
+                f"status={st} inferred_origin={dyn_origin} island={m.group(1) if m else None}",
             )
 
             st_w, h_w, b_w = req(ka, "GET", m.group(1) if m else "/missing")
