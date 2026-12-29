@@ -5,7 +5,7 @@
 ![Bloodmist Live Edge Console](docs/screenshot.png)
 
 Supports **two deployment modes**:
-1. **Direct Blood-to-Blood Single Binary (`./target/bloodmist`, ~684 KB — ZERO inter-tier sockets!):** Embeds `bloodbal` (`pkg/h1`), `petard` (`v0.3.1` `DirectRuntime` HVF/KVM), and `bloodkey` (`pkg/store`) directly in one process over a non-blocking `std.sys.Poll` Keep-Alive reactor with zero-copy `send_vectored2` (`writev`) and Slowloris header timeout protection (**`132 µs/req` / `7,593 req/s`** native microVM, **`351 µs/req` / `2,846 req/s`** Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!).
+1. **Direct Blood-to-Blood Single Binary (`./target/bloodmist`, ~684 KB — ZERO inter-tier sockets!):** Embeds `bloodbal` (`v0.3.2` `pkg/h1`), `petard` (`v0.3.2` `DirectRuntime` HVF/KVM), and `bloodkey` (`v0.9.1` `pkg/store`) directly in one process on **Blood `0.0.26`** over a non-blocking `std.sys.Poll` Keep-Alive reactor with zero-copy `send_vectored2` (`writev`) and Slowloris header timeout protection (**`132 µs/req` / `7,593 req/s`** native microVM, **`351 µs/req` / `2,846 req/s`** Blood-to-Wasm + embedded `bloodkey` KV on Apple Silicon!).
 2. **Multi-Process Distributed Topology (`./scripts/up.sh`):** Full `bloodbal` → Unix domain socket → `petard --workers 4` multi-process HVF/KVM pool → standalone `bloodkey` server (**48 concurrent mixed requests in `52.3 ms`** across 4 HVF workers) for multi-core / multi-node scaling.
 
 ```text

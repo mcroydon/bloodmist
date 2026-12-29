@@ -6,7 +6,7 @@
 ///   - `bloodkey` (`pkg/store`): in-process Valkey data store (zero TCP/RESP2 hops!)
 Package {
     name: "bloodmist"
-    version: "0.2.1"
+    version: "0.2.2"
     src: "."
     entry: "bloodmist.main"
     deps: [
@@ -14,7 +14,7 @@ Package {
             name: "h1"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodbal.git"
-                rev: "b491d905d3c6aaa9be04dcb1ca459a38ec841db6"
+                rev: "aad5e5b606c613779ae2d38829188cbd3bc33ee3"
                 path: "pkg/h1"
             }
             caps: []
@@ -23,7 +23,7 @@ Package {
             name: "store"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodkey.git"
-                rev: "cf632f05e5ed61fff4bec136f9e832baad0847d0"
+                rev: "63558cf2c09b01de89bce2f4e4c522650991093a"
                 path: "pkg/store"
             }
             caps: [.Clock]
@@ -32,7 +32,7 @@ Package {
             name: "abi"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+                rev: "6a287f96309ba4e4469388697bc50c366f41360c"
                 path: "pkg/abi"
             }
         }
@@ -40,7 +40,7 @@ Package {
             name: "hv"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+                rev: "6a287f96309ba4e4469388697bc50c366f41360c"
                 path: "pkg/hv"
             }
             allow_ffi: true
@@ -49,7 +49,7 @@ Package {
             name: "daemon"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "1464629f86aa9e81c18e3927f895c39fc36dbbd6"
+                rev: "6a287f96309ba4e4469388697bc50c366f41360c"
                 path: "pkg/daemon"
             }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

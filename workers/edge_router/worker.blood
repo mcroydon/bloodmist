@@ -227,12 +227,16 @@ pub fn handle(req: web.WorkerReq) -> web.WorkerAction {
     web.WorkerAction.asset_with(security_headers(), false)
 }
 
-@export("bw_http_handle")
-pub fn bw_http_handle(in_bytes: [u8], mut out: [u8]) -> u32 {
+priv fn http_handle_impl(in_bytes: [u8], mut out: [u8]) -> u32 {
     let raw = std.text.from_utf8_lossy(in_bytes)
     let req = web.WorkerReq.parse(raw)
     let action = handle(req)
     web.WorkerAction.write_into(action, mut out)
+}
+
+@export("bw_http_handle")
+pub fn bw_http_handle(in_bytes: [u8], mut out: [u8]) -> u32 {
+    http_handle_impl(in_bytes, mut out)
 }
 
 @export("bw_http_root")
@@ -240,7 +244,7 @@ pub fn root(flag: u32) -> u32 {
     if flag == 0x4257_4f50u32 {
         let empty: [u8; 1] = [0u8]
         let scratch: [u8; 2048] = [0u8; 2048]
-        let _ = bw_http_handle(empty, mut scratch)
+        let _ = http_handle_impl(empty, mut scratch)
     }
     0x4257_4f50u32
 }

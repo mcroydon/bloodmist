@@ -10,7 +10,7 @@
 ///     -> bloodkey `store.Store` (in-process Valkey data store with `petard:<app>:` isolation)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.2.1"
+priv const BLOODMIST_VERSION: str = "0.2.2"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
