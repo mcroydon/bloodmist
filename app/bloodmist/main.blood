@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.1"
+priv const BLOODMIST_VERSION: str = "0.5.2"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
@@ -518,6 +518,8 @@ priv fn try_serve_one(
     r2_store: std.sync.Mutex<engine.B4Store>
     mut sql_store: rowstore.RowStore
     tls_stats: TlsStats
+    mut otel_rt: OtelRuntime
+    now_ms: u64
 ) -> u8 needs {
     hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random
 } {
@@ -604,15 +606,37 @@ priv fn try_serve_one(
         .Some(hs) => std.text.from_utf8_lossy(hs.slice(rv_head))
         .None => ""
     }
+    let in_tp = ""
+    let in_ts = ""
+    if otel_rt.enabled {
+        for hi in 0u64..scratch_headers.len() {
+            let hh = scratch_headers[hi]
+            let hnb = hh.name.slice(rv_head)
+            if ascii_eq_ignore_case(hnb, "traceparent") {
+                in_tp = std.text.from_utf8_lossy(hh.value.slice(rv_head))
+            } else if ascii_eq_ignore_case(hnb, "tracestate") {
+                in_ts = std.text.from_utf8_lossy(hh.value.slice(rv_head))
+            }
+        }
+    }
     let headers_block = headers_to_block(rv_head, scratch_headers, slot.is_tls)
     slot.rx.consume(total_consume)
 
-    // Built-in Prometheus /metrics exposition unifying KV, R2, SQL, Petard microVMs, and TLS 1.3
     let (req_path, _) = daemon.split_target(raw_target)
+    let (otel_sp, child_tp) = otel_start_req(mut otel_rt, OtelReqInfo {
+        method: method.clone(),
+        path: req_path.clone(),
+        host: host.clone(),
+        is_tls: slot.is_tls,
+        traceparent: in_tp,
+        tracestate: in_ts,
+    })
+
+    // Built-in Prometheus /metrics exposition unifying KV, R2, SQL, Petard microVMs, and TLS 1.3
     if method == "GET" && req_path == "/metrics" {
-        let now_ms = store.now_wall_ms()
+        let now_w = store.now_wall_ms()
         let (kv_keys, kv_hits, kv_misses) = bk_store.with { mut st =>
-            (st.dbsize(0u64, now_ms), st.keyspace_hits, st.keyspace_misses)
+            (st.dbsize(0u64, now_w), st.keyspace_hits, st.keyspace_misses)
         }
         let r2_st = r2_store.with { r2 => r2.stats() }
         let sql_st = sql_store.stats()
@@ -631,6 +655,7 @@ priv fn try_serve_one(
             is_head: false
         }
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, 200u32, "metrics", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
@@ -639,14 +664,15 @@ priv fn try_serve_one(
         let en = if tls_stats.enabled { "true" } else { "false" }
         let j = "{\"backend\":\"blood-pkg-tls\",\"mode\":\"direct\",\"tls_enabled\":${en},\"tls_version\":\"1.3\",\"tls_handshakes_completed\":${tls_stats.handshakes_completed},\"tls_handshakes_failed\":${tls_stats.handshakes_failed}}\n"
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, 200u32, "tls", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
     // Built-in embedded bloodkey store telemetry endpoint
     if method == "GET" && req_path == "/v1/kv/stats" {
-        let now_ms = store.now_wall_ms()
+        let now_w = store.now_wall_ms()
         let stats_json = bk_store.with { mut st =>
-            let nkeys = st.dbsize(0u64, now_ms)
+            let nkeys = st.dbsize(0u64, now_w)
             "{\"backend\":\"bloodkey-embedded\",\"mode\":\"direct\",\"dbsize\":${nkeys},\"keyspace_hits\":${st.keyspace_hits},\"keyspace_misses\":${st.keyspace_misses}}\n"
         }
         let sb = std.bytes.of_str(stats_json)
@@ -662,6 +688,7 @@ priv fn try_serve_one(
             is_head: false
         }
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, 200u32, "kv", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
@@ -670,11 +697,14 @@ priv fn try_serve_one(
         let st = r2_store.with { r2 => r2.stats() }
         let j = "{\"backend\":\"b4-embedded\",\"mode\":\"direct\",\"buckets\":${st.buckets},\"objects\":${st.objects},\"total_bytes\":${st.total_bytes},\"rs_repairs_total\":${st.rs_repairs_total}}\n"
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, 200u32, "r2", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if req_path == "/r2" || req_path.starts_with("/r2/") {
         let resp = r2_store.with { mut r2 => handle_embedded_r2(mut r2, method, req_path, body) }
+        let sc = resp.status_code
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, sc, "r2", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
@@ -683,11 +713,14 @@ priv fn try_serve_one(
         let st = sql_store.stats()
         let j = "{\"backend\":\"bloodrow-embedded\",\"mode\":\"direct\",\"databases\":${st.databases},\"queries_total\":${st.queries_total},\"writes_total\":${st.writes_total},\"snapshots_total\":${st.snapshots_total}}\n"
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, 200u32, "sql", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if req_path == "/sql/databases" || req_path.starts_with("/sql/databases/") {
         let resp = handle_embedded_sql(mut sql_store, method, req_path, body)
+        let sc = resp.status_code
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        otel_finish_req(mut otel_rt, move otel_sp, sc, "sql", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
@@ -703,9 +736,9 @@ priv fn try_serve_one(
     let dresp = rt.dispatch_with_storage(
         dreq,
         { k, max_cap =>
-            let now_ms = store.now_wall_ms()
+            let now_kv = store.now_wall_ms()
             bk_store.with { mut st =>
-                match st.get_string(0u64, store.Key.from_str(k), now_ms) {
+                match st.get_string(0u64, store.Key.from_str(k), now_kv) {
                     .Hit { data } => {
                         let dv = data.view_of()
                         let lim = if dv.len() < max_cap { dv.len() } else { max_cap }
@@ -718,11 +751,11 @@ priv fn try_serve_one(
             }
         },
         { k, val =>
-            let now_ms = store.now_wall_ms()
+            let now_kv = store.now_wall_ms()
             let vb = std.bytes.Bytes.with_capacity(val.len())
             vb.push_bytes(val)
             bk_store.with { mut st =>
-                match st.set_string(0u64, store.Key.from_str(k), move vb, store.SetOptions {}, now_ms) {
+                match st.set_string(0u64, store.Key.from_str(k), move vb, store.SetOptions {}, now_kv) {
                     .Ok { .. } => true
                     _ => false
                 }
@@ -783,7 +816,12 @@ priv fn try_serve_one(
         },
     )
 
+    let sc = dresp.status_code
+    if !child_tp.is_empty() {
+        dresp.extra_headers = "${dresp.extra_headers}traceparent: ${child_tp}\r\n"
+    }
     let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, dresp, keep_alive)
+    otel_finish_req(mut otel_rt, move otel_sp, sc, "petard", now_ms)
     if sent_ok && keep_alive { 1u8 } else { 2u8 }
 }
 
@@ -799,7 +837,7 @@ priv struct DirectOpts {
 }
 
 priv fn run_direct(opts: DirectOpts) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio
 } {
     let config_path = opts.config_path
     let bind_override = opts.bind_override
@@ -908,6 +946,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     let r2_store = std.sync.Mutex.new(engine.B4Store.open(chunk.Config { data_dir: r2_dir.clone(), data_shards: 1u32, parity_shards: 0u32, storage_nodes: [] }, []))
     let sql_store = rowstore.RowStore.open(rowstore.Config.local(sql_dir))
     let tls_stats = TlsStats { enabled: tls_enabled, handshakes_completed: 0u64, handshakes_failed: 0u64 }
+    let otel_rt = otel_from_env(BLOODMIST_VERSION)
 
     let scheme = if tls_enabled { "https" } else { "http" }
     let tls_tag = if tls_enabled { ", tls=1.3" } else { "" }
@@ -1078,7 +1117,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                 let close_after = slots[si].close_after_flush
                 if !dead && !slots[si].tls_handshaking {
                     while !close_after {
-                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, r2_store, mut sql_store, tls_stats)
+                        let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, bk_store, r2_store, mut sql_store, tls_stats, mut otel_rt, now_ms)
                         if st == 0u8 { break }
                         else if st == 1u8 { slots[si].last_active_ms = now_ms }
                         else { close_after = true }
@@ -1116,6 +1155,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                     }
                 }
             }
+            otel_flush(mut otel_rt, now_ms, false)
             next_sweep_ms = now_ms + 1000u64
         }
     }

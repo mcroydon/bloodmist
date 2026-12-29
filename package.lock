@@ -40,6 +40,14 @@ Lock {
       allow_ffi: true
     }
     LockedDep {
+      name: "decimal"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:992744add7e6f3988f56de7721a2575f4702796a19ef3696916824eddeaa8969"
+      path: "pkg/decimal"
+    }
+    LockedDep {
       name: "engine"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
@@ -52,9 +60,9 @@ Lock {
     LockedDep {
       name: "h1"
       url: "https://github.com/mcroydon/bloodbal.git"
-      version: "0.4.0"
-      commit: "3fde2fed3fde6527b2fbebd464f74a05308019b6"
-      hash: "blake3:fd8f24860c9627b44748357dfa1cd0f06646d546e5c3eff5818f286439af4a70"
+      version: "0.4.1"
+      commit: "93bd609015c875f9d397c0ba0955a59b8332f19a"
+      hash: "blake3:7020c4062f8959bb8ee344e4ae64d06c0a70d461a1c9bc1e9e18d6f4e2de3030"
       path: "pkg/h1"
     }
     LockedDep {
@@ -96,6 +104,17 @@ Lock {
       caps: [.Clock, .Fs, .Net]
     }
     LockedDep {
+      name: "otel"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:e472529b64183cba6850f7a532bc7c56dd0c153b11212003adc6605287dff95c"
+      path: "pkg/otel"
+      deps: ["decimal", "proto"]
+      caps: [.Clock, .Env, .Random]
+    }
+    LockedDep {
       name: "petard"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.3"
@@ -114,6 +133,14 @@ Lock {
       hash: "blake3:4037be1a2ea74a87d3eefa832f48dc6335bac43b48a615a788edbea78f91da24"
       path: "pkg/policy"
       deps: ["abi"]
+    }
+    LockedDep {
+      name: "proto"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:d904cfe0f67f9bc1a8f015bffc73a55d5bb83372b8da340bfc333f1ffafdbf80"
+      path: "pkg/proto"
     }
     LockedDep {
       name: "rowproto"
