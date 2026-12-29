@@ -11,6 +11,11 @@ Every component in the stack is written in pure Blood (`0.0.26`) with zero `unsa
 
 ## Architecture
 
+![Bloodmist Single-Binary Direct vs Distributed Cluster Architecture](docs/architecture.svg)
+
+<details>
+<summary>Raw Mermaid Architecture Diagrams (Single-Binary & Distributed Modes)</summary>
+
 ### Mode 1: Single-Binary Direct Blood-to-Blood Mode (Zero Inter-Tier Sockets)
 
 ```mermaid
@@ -87,6 +92,8 @@ flowchart TB
     B4GW -.->|"OTLP/HTTP"| Collector
     BP -.->|"OTLP/HTTP"| Collector
 ```
+
+</details>
 
 ## Components
 

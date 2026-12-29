@@ -1,0 +1,238 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 650" width="1200" height="650" role="img" aria-label="Bloodmist Single-Binary Direct vs Distributed Multi-Node Cluster Architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#09090d"/>
+      <stop offset="50%" stop-color="#0f0a0e"/>
+      <stop offset="100%" stop-color="#0a090d"/>
+    </linearGradient>
+    <linearGradient id="panelBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#141118"/>
+      <stop offset="100%" stop-color="#0e0c12"/>
+    </linearGradient>
+    <linearGradient id="crimsonGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#991b1b"/>
+      <stop offset="50%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#b91c1c"/>
+    </linearGradient>
+    <linearGradient id="binGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1d1015"/>
+      <stop offset="100%" stop-color="#120b0f"/>
+    </linearGradient>
+    <linearGradient id="cardGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1c161e"/>
+      <stop offset="100%" stop-color="#141017"/>
+    </linearGradient>
+    <linearGradient id="otelGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#180e13"/>
+      <stop offset="50%" stop-color="#221018"/>
+      <stop offset="100%" stop-color="#180e13"/>
+    </linearGradient>
+    <filter id="glow" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#ef4444"/>
+    </marker>
+    <marker id="arrowDim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f87171"/>
+    </marker>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 800; fill: #f8fafc; letter-spacing: 0.8px; }
+      .subtitle { font-size: 11.5px; font-weight: 500; fill: #cbd5e1; letter-spacing: 0.3px; }
+      .panel-title { font-size: 13.5px; font-weight: 800; fill: #f8fafc; letter-spacing: 0.6px; }
+      .pill-text { font-size: 10px; font-weight: 700; fill: #fecaca; letter-spacing: 0.4px; }
+      .card-title { font-size: 12.5px; font-weight: 700; fill: #f8fafc; }
+      .card-sub { font-size: 9.6px; font-weight: 500; fill: #a1a1aa; }
+      .card-accent { font-size: 9.8px; font-weight: 700; fill: #fca5a5; }
+      .edge-label { font-size: 9.5px; font-weight: 600; fill: #fca5a5; }
+      .tag { font-size: 9.5px; font-weight: 600; fill: #fecdd3; }
+    </style>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="650" rx="14" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="648" rx="13" fill="none" stroke="#3f151b" stroke-width="1.5"/>
+
+  <!-- Subtle top crimson accent line -->
+  <rect x="24" y="14" width="1152" height="3" rx="1.5" fill="url(#crimsonGrad)" opacity="0.9"/>
+
+  <!-- Header -->
+  <g class="sans">
+    <!-- Drop icon -->
+    <path d="M 38 35 C 38 35 30 45 30 50.5 A 8 8 0 0 0 46 50.5 C 46 45 38 35 38 35 Z" fill="#dc2626" filter="url(#glow)"/>
+    <text x="56" y="51" class="title">BLOODMIST ARCHITECTURE</text>
+    <text x="56" y="68" class="subtitle">Pure Blood 0.0.26  •  Zero Unsafe  •  Native TLS 1.3  •  Peer mTLS 1.3  •  OpenTelemetry  •  Optional D1 Compat</text>
+  </g>
+
+  <!-- Right header badge -->
+  <rect x="944" y="34" width="232" height="28" rx="14" fill="#230e13" stroke="#991b1b" stroke-width="1"/>
+  <text x="1060" y="52" text-anchor="middle" class="mono pill-text">SCALE DOWN ↔ SCALE UP</text>
+
+  <!-- ==================== LEFT PANEL: MODE 1 ==================== -->
+  <rect x="24" y="84" width="548" height="492" rx="12" fill="url(#panelBg)" stroke="#4c151d" stroke-width="1.2"/>
+  <text x="44" y="110" class="sans panel-title">MODE 1: SINGLE-BINARY DIRECT</text>
+  <rect x="380" y="94" width="174" height="22" rx="11" fill="#2d0f15" stroke="#dc2626" stroke-width="1"/>
+  <text x="467" y="109" text-anchor="middle" class="mono pill-text">0 INTER-TIER SOCKETS</text>
+
+  <!-- Client box (Left) -->
+  <rect x="138" y="128" width="320" height="42" rx="8" fill="url(#cardGrad)" stroke="#52525b" stroke-width="1"/>
+  <text x="298" y="146" text-anchor="middle" class="sans card-title">Browsers / curl / S3 &amp; D1 Clients</text>
+  <text x="298" y="161" text-anchor="middle" class="mono card-sub">HTTP/1.1 Keep-Alive or Native TLS 1.3</text>
+
+  <!-- Arrow Client -> Binary -->
+  <line x1="298" y1="170" x2="298" y2="196" stroke="#ef4444" stroke-width="1.8" marker-end="url(#arrowRed)"/>
+
+  <!-- Single Binary Container -->
+  <rect x="42" y="198" width="512" height="362" rx="11" fill="url(#binGrad)" stroke="#dc2626" stroke-width="1.6"/>
+  <rect x="54" y="208" width="238" height="22" rx="6" fill="#3b0d14" stroke="#ef4444" stroke-width="0.9"/>
+  <text x="173" y="223" text-anchor="middle" class="mono pill-text">bloodmist (1 Binary • std.sys.Poll)</text>
+  <text x="538" y="223" text-anchor="end" class="mono card-accent">in-process • zero loopback</text>
+
+  <!-- Ingress + TLS + OTEL bar -->
+  <rect x="56" y="240" width="484" height="50" rx="8" fill="url(#cardGrad)" stroke="#7f1d1d" stroke-width="1.1"/>
+  <text x="298" y="260" text-anchor="middle" class="sans card-title">pkg/tls (TLS 1.3)  →  bloodbal/pkg/h1 (Ingress)  •  pkg/otel</text>
+  <text x="298" y="278" text-anchor="middle" class="mono card-sub">RFC 9112/9110 Parser • X-Forwarded-Proto • W3C traceparent</text>
+
+  <!-- Arrow Ingress -> Compute -->
+  <line x1="298" y1="290" x2="298" y2="314" stroke="#ef4444" stroke-width="1.6" marker-end="url(#arrowRed)"/>
+
+  <!-- Compute: petard DirectRuntime -->
+  <rect x="56" y="316" width="484" height="92" rx="8" fill="url(#cardGrad)" stroke="#991b1b" stroke-width="1.2"/>
+  <text x="298" y="337" text-anchor="middle" class="sans card-title">petard DirectRuntime  (Apple HVF / Linux KVM MicroVM Snapshot)</text>
+  <text x="298" y="353" text-anchor="middle" class="mono card-sub">Sub-ms hardware-isolated workers with capability-gated hostcalls</text>
+  <!-- Worker pills -->
+  <g class="mono">
+    <rect x="70" y="366" width="110" height="28" rx="6" fill="#271217" stroke="#7f1d1d"/>
+    <text x="125" y="384" text-anchor="middle" class="tag">blood-web SSR</text>
+
+    <rect x="188" y="366" width="106" height="28" rx="6" fill="#271217" stroke="#7f1d1d"/>
+    <text x="241" y="384" text-anchor="middle" class="tag">Blood-Wasm</text>
+
+    <rect x="302" y="366" width="106" height="28" rx="6" fill="#271217" stroke="#7f1d1d"/>
+    <text x="355" y="384" text-anchor="middle" class="tag">Lua MicroVM</text>
+
+    <rect x="416" y="366" width="110" height="28" rx="6" fill="#271217" stroke="#7f1d1d"/>
+    <text x="471" y="384" text-anchor="middle" class="tag">Native C VM</text>
+  </g>
+
+  <!-- Direct Hostcall Arrows -->
+  <line x1="132" y1="408" x2="132" y2="444" stroke="#ef4444" stroke-width="1.5" marker-end="url(#arrowRed)"/>
+  <line x1="298" y1="408" x2="298" y2="444" stroke="#ef4444" stroke-width="1.5" marker-end="url(#arrowRed)"/>
+  <line x1="464" y1="408" x2="464" y2="444" stroke="#ef4444" stroke-width="1.5" marker-end="url(#arrowRed)"/>
+  <rect x="200" y="416" width="196" height="18" rx="9" fill="#2d0f15" stroke="#991b1b" stroke-width="0.8"/>
+  <text x="298" y="428" text-anchor="middle" class="mono edge-label">Direct In-Process Hostcalls</text>
+
+  <!-- Bottom 3 Embedded Storage Cards -->
+  <rect x="56" y="446" width="152" height="98" rx="8" fill="url(#cardGrad)" stroke="#7f1d1d" stroke-width="1.1"/>
+  <text x="132" y="470" text-anchor="middle" class="sans card-title">bloodkey</text>
+  <text x="132" y="487" text-anchor="middle" class="mono card-accent">pkg/store</text>
+  <text x="132" y="505" text-anchor="middle" class="sans card-sub">Valkey KV Store</text>
+  <text x="132" y="521" text-anchor="middle" class="mono card-sub">petard:&lt;app&gt;: ACL</text>
+
+  <rect x="222" y="446" width="152" height="98" rx="8" fill="url(#cardGrad)" stroke="#7f1d1d" stroke-width="1.1"/>
+  <text x="298" y="470" text-anchor="middle" class="sans card-title">b4</text>
+  <text x="298" y="487" text-anchor="middle" class="mono card-accent">pkg/engine</text>
+  <text x="298" y="505" text-anchor="middle" class="sans card-sub">S3 / R2 Objects</text>
+  <text x="298" y="521" text-anchor="middle" class="mono card-sub">/r2/* &amp; r2_*()</text>
+
+  <rect x="388" y="446" width="152" height="98" rx="8" fill="url(#cardGrad)" stroke="#7f1d1d" stroke-width="1.1"/>
+  <text x="464" y="470" text-anchor="middle" class="sans card-title">bloodrow</text>
+  <text x="464" y="487" text-anchor="middle" class="mono card-accent">rowstore (bsqlite)</text>
+  <text x="464" y="505" text-anchor="middle" class="sans card-sub">SQLite 3 + D1</text>
+  <text x="464" y="521" text-anchor="middle" class="mono card-sub">/sql/* &amp; --d1-compat</text>
+
+  <!-- ==================== CENTER DIVIDER ==================== -->
+  <line x1="600" y1="96" x2="600" y2="564" stroke="#5c1721" stroke-width="1.5" stroke-dasharray="5 5"/>
+  <rect x="576" y="294" width="48" height="72" rx="10" fill="#2a0d14" stroke="#dc2626" stroke-width="1.3"/>
+  <text x="600" y="317" text-anchor="middle" class="mono pill-text">SAME</text>
+  <text x="600" y="334" text-anchor="middle" class="mono pill-text">BLOOD</text>
+  <text x="600" y="351" text-anchor="middle" class="mono pill-text">CODE</text>
+
+  <!-- ==================== RIGHT PANEL: MODE 2 ==================== -->
+  <rect x="628" y="84" width="548" height="492" rx="12" fill="url(#panelBg)" stroke="#4c151d" stroke-width="1.2"/>
+  <text x="648" y="110" class="sans panel-title">MODE 2: DISTRIBUTED CLUSTER</text>
+  <rect x="972" y="94" width="186" height="22" rx="11" fill="#2d0f15" stroke="#dc2626" stroke-width="1"/>
+  <text x="1065" y="109" text-anchor="middle" class="mono pill-text">MULTI-NODE HA • mTLS 1.3</text>
+
+  <!-- Client box (Right) -->
+  <rect x="742" y="128" width="320" height="42" rx="8" fill="url(#cardGrad)" stroke="#52525b" stroke-width="1"/>
+  <text x="902" y="146" text-anchor="middle" class="sans card-title">Clients / Browsers / S3 &amp; D1 SDKs</text>
+  <text x="902" y="161" text-anchor="middle" class="mono card-sub">HTTPS (TLS 1.3) &amp; RESP3 / TLS</text>
+
+  <!-- Arrow Client -> bloodbal Edge Proxies -->
+  <path d="M 902 170 L 902 182 L 757 182 L 757 196" fill="none" stroke="#ef4444" stroke-width="1.8" marker-end="url(#arrowRed)"/>
+
+  <!-- Tier 1: Edge Ingress & Compute -->
+  <rect x="646" y="198" width="222" height="72" rx="8" fill="url(#cardGrad)" stroke="#991b1b" stroke-width="1.2"/>
+  <text x="757" y="220" text-anchor="middle" class="sans card-title">bloodbal Edge Proxies</text>
+  <text x="757" y="237" text-anchor="middle" class="mono card-accent">TLS 1.3 + Health Checks</text>
+  <text x="757" y="254" text-anchor="middle" class="sans card-sub">Pooling • W3C traceparent</text>
+
+  <line x1="868" y1="234" x2="932" y2="234" stroke="#ef4444" stroke-width="1.8" marker-end="url(#arrowRed)"/>
+  <text x="900" y="226" text-anchor="middle" class="mono edge-label">Unix/TCP</text>
+
+  <rect x="936" y="198" width="222" height="72" rx="8" fill="url(#cardGrad)" stroke="#991b1b" stroke-width="1.2"/>
+  <text x="1047" y="220" text-anchor="middle" class="sans card-title">petard Daemon Pools</text>
+  <text x="1047" y="237" text-anchor="middle" class="mono card-accent">--workers N (HVF / KVM)</text>
+  <text x="1047" y="254" text-anchor="middle" class="sans card-sub">Multi-Process MicroVMs</text>
+
+  <!-- Fan-out arrows to Data Tier -->
+  <path d="M 1047 270 L 1047 288 L 722 288 L 722 312" fill="none" stroke="#ef4444" stroke-width="1.5" marker-end="url(#arrowRed)"/>
+  <path d="M 1047 270 L 1047 288 L 902 288 L 902 312" fill="none" stroke="#ef4444" stroke-width="1.5" marker-end="url(#arrowRed)"/>
+  <line x1="1082" y1="270" x2="1082" y2="312" stroke="#ef4444" stroke-width="1.5" marker-end="url(#arrowRed)"/>
+  <rect x="786" y="279" width="232" height="18" rx="9" fill="#2d0f15" stroke="#991b1b" stroke-width="0.8"/>
+  <text x="902" y="291" text-anchor="middle" class="mono edge-label">TLS 1.3 • SigV4 • D1 / HTTP • RESP3</text>
+
+  <!-- Tier 2: Stateful Service Nodes -->
+  <rect x="646" y="314" width="154" height="94" rx="8" fill="url(#cardGrad)" stroke="#991b1b" stroke-width="1.2"/>
+  <text x="723" y="336" text-anchor="middle" class="sans card-title">bloodkey</text>
+  <text x="723" y="353" text-anchor="middle" class="mono card-accent">Primary + Replicas</text>
+  <text x="723" y="370" text-anchor="middle" class="sans card-sub">Sentinel HA Failover</text>
+  <text x="723" y="386" text-anchor="middle" class="mono card-sub">RDB/AOF • TLS 1.3</text>
+
+  <rect x="825" y="314" width="154" height="94" rx="8" fill="url(#cardGrad)" stroke="#dc2626" stroke-width="1.3"/>
+  <text x="902" y="336" text-anchor="middle" class="sans card-title">bloodrow Nodes</text>
+  <text x="902" y="353" text-anchor="middle" class="mono card-accent">HRW SQLite Shards</text>
+  <text x="902" y="370" text-anchor="middle" class="sans card-sub">Write Forward + D1</text>
+  <text x="902" y="386" text-anchor="middle" class="mono card-sub">Peer mTLS 1.3</text>
+
+  <rect x="1004" y="314" width="154" height="94" rx="8" fill="url(#cardGrad)" stroke="#dc2626" stroke-width="1.3"/>
+  <text x="1081" y="336" text-anchor="middle" class="sans card-title">b4 Gateways</text>
+  <text x="1081" y="353" text-anchor="middle" class="mono card-accent">S3 / R2 SigV4</text>
+  <text x="1081" y="370" text-anchor="middle" class="sans card-sub">4+2 Cauchy RS</text>
+  <text x="1081" y="386" text-anchor="middle" class="mono card-sub">Peer mTLS 1.3</text>
+
+  <!-- Peer mTLS 1.3 Mesh Banner + Connectors -->
+  <line x1="875" y1="408" x2="815" y2="454" stroke="#ef4444" stroke-width="1.6" marker-end="url(#arrowRed)"/>
+  <line x1="930" y1="408" x2="1010" y2="454" stroke="#f87171" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrowDim)"/>
+  <line x1="1045" y1="408" x2="875" y2="454" stroke="#f87171" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrowDim)"/>
+  <line x1="1081" y1="408" x2="1081" y2="454" stroke="#ef4444" stroke-width="1.6" marker-end="url(#arrowRed)"/>
+
+  <rect x="742" y="422" width="320" height="20" rx="10" fill="#3b0d14" stroke="#ef4444" stroke-width="1"/>
+  <text x="902" y="435" text-anchor="middle" class="mono pill-text">PURE-BLOOD PEER mTLS 1.3 (MTLS1 / AUTH1)</text>
+
+  <!-- Tier 3: Consensus & Erasure Storage Foundation -->
+  <rect x="646" y="456" width="246" height="102" rx="8" fill="url(#binGrad)" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="769" y="479" text-anchor="middle" class="sans card-title">bloodpact Quorum (3–5 Nodes)</text>
+  <text x="769" y="497" text-anchor="middle" class="mono card-accent">Multi-VSR + PAR • SWIM + Lifeguard</text>
+  <text x="769" y="515" text-anchor="middle" class="sans card-sub">CAS Write Fencing • Metadata • Snapshots</text>
+  <text x="769" y="532" text-anchor="middle" class="mono card-sub">Jepsen Linearizable • --top TUI</text>
+
+  <rect x="912" y="456" width="246" height="102" rx="8" fill="url(#binGrad)" stroke="#dc2626" stroke-width="1.4"/>
+  <text x="1035" y="479" text-anchor="middle" class="sans card-title">b4 Storage Daemons (6+ Nodes)</text>
+  <text x="1035" y="497" text-anchor="middle" class="mono card-accent">4+2 Cauchy RS • BLAKE3 Self-Heal</text>
+  <text x="1035" y="515" text-anchor="middle" class="sans card-sub">Survives 2 Node Kills + Disk Bit-Rot</text>
+  <text x="1035" y="532" text-anchor="middle" class="mono card-sub">bloodrow PITR .sqlite Snapshots</text>
+
+  <!-- ==================== BOTTOM OBSERVABILITY BAR ==================== -->
+  <rect x="24" y="590" width="1152" height="44" rx="10" fill="url(#otelGrad)" stroke="#7f1d1d" stroke-width="1.2"/>
+  <circle cx="48" cy="612" r="5" fill="#ef4444" filter="url(#glow)"/>
+  <text x="64" y="616" class="sans card-title">End-to-End Observability</text>
+  <text x="240" y="616" class="mono card-sub" style="fill:#cbd5e1;font-size:10.5px;">pkg/otel (W3C traceparent → OTLP/HTTP JSON across every tier)  •  Prometheus /metrics  •  Live --top TUIs</text>
+</svg>
