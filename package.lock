@@ -146,15 +146,15 @@ Lock {
       name: "rowproto"
       url: "https://github.com/mcroydon/bloodrow.git"
       version: "0.2.0"
-      commit: "0d3032230835a56351b4667000d3dfcfd5e53729"
-      hash: "blake3:2202b8f1b8a57bf54b217639427c66137ea699cb114695a0f00053e972cceabf"
+      commit: "ee1e8828ebf4cf472baf273cebd4e8ed52084c75"
+      hash: "blake3:42567afa5760afb3f9ee95905392c83a5a8c4a971b8de717e14ced8c432fc06d"
       path: "pkg/proto"
     }
     LockedDep {
       name: "rowstore"
       url: "https://github.com/mcroydon/bloodrow.git"
       version: "0.3.0"
-      commit: "0d3032230835a56351b4667000d3dfcfd5e53729"
+      commit: "ee1e8828ebf4cf472baf273cebd4e8ed52084c75"
       hash: "blake3:6d86996dd2335ca1ea981da028487c744dae233de494c87cbfcddc52300603e9"
       path: "pkg/engine"
       deps: ["bsqlite", "rowproto", "tls"]

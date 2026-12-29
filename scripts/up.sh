@@ -20,6 +20,11 @@ DATA_DIR="${DATA_DIR:-/tmp/bloodmist-dist-${PORT}}"
 SOCK_PATH="${SOCK_PATH:-/tmp/bloodmist-petard-${PORT}.sock}"
 TLS_CERT="${TLS_CERT:-}"
 TLS_KEY="${TLS_KEY:-}"
+D1_COMPAT="${D1_COMPAT:-0}"
+BLOODROW_D1_ARGS=()
+if [ "$D1_COMPAT" = "1" ]; then
+    BLOODROW_D1_ARGS=(--d1-compat)
+fi
 SCHEME="http"
 BLOODBAL_TLS_ARGS=()
 if [ -n "$TLS_CERT" ] || [ -n "$TLS_KEY" ]; then
@@ -79,23 +84,23 @@ mkdir -p "$DATA_DIR/b4" "$DATA_DIR/bloodrow" "$DATA_DIR/bloodpact"
 B4_STATUS="not found (build ../b4)"
 if [ -x "$B4_BIN" ]; then
     echo "==> Starting b4 S3/R2 object store (http://${BIND}:${B4_PORT})..."
-    "$B4_BIN" serve --bind "${BIND}" --port "${B4_PORT}" --data-dir "${DATA_DIR}/b4" &
+    "$B4_BIN" server --listen "${BIND}:${B4_PORT}" --data "${DATA_DIR}/b4" --anon &
     PIDS+=($!)
     B4_STATUS="http://${BIND}:${B4_PORT}/"
 fi
 
 BLOODROW_STATUS="not found (build ../bloodrow)"
 if [ -x "$BLOODROW_BIN" ]; then
-    echo "==> Starting bloodrow serverless SQLite 3 (http://${BIND}:${BLOODROW_PORT})..."
-    "$BLOODROW_BIN" serve --bind "${BIND}" --port "${BLOODROW_PORT}" --data-dir "${DATA_DIR}/bloodrow" &
+    echo "==> Starting bloodrow serverless SQLite 3 (http://${BIND}:${BLOODROW_PORT}, d1_compat=${D1_COMPAT})..."
+    "$BLOODROW_BIN" server --listen "${BIND}:${BLOODROW_PORT}" --data "${DATA_DIR}/bloodrow" "${BLOODROW_D1_ARGS[@]}" &
     PIDS+=($!)
-    BLOODROW_STATUS="http://${BIND}:${BLOODROW_PORT}/"
+    BLOODROW_STATUS="http://${BIND}:${BLOODROW_PORT}/ (d1_compat=${D1_COMPAT})"
 fi
 
 BLOODPACT_STATUS="not found (build ../bloodpact)"
 if [ -x "$BLOODPACT_BIN" ]; then
     echo "==> Starting bloodpact consensus node (${BIND}:${BLOODPACT_PORT})..."
-    "$BLOODPACT_BIN" node --id 1 --listen "${BIND}:${BLOODPACT_PORT}" --data-dir "${DATA_DIR}/bloodpact" &
+    "$BLOODPACT_BIN" node --id 0 --http "${BIND}:${BLOODPACT_PORT}" --peer "${BIND}:$((BLOODPACT_PORT + 100))" --data "${DATA_DIR}/bloodpact" &
     PIDS+=($!)
     BLOODPACT_STATUS="${BIND}:${BLOODPACT_PORT}"
 fi

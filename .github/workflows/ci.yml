@@ -58,9 +58,10 @@ jobs:
           fi
           ./scripts/build.sh
 
-      - name: Smoke test bloodmist CLI and TLS flag validation
+      - name: Smoke test bloodmist CLI, TLS and D1 compat flags
         run: |
           ./target/bloodmist --help | grep -q "tls-cert"
+          ./target/bloodmist --help | grep -q "d1-compat"
           set +e
           ./target/bloodmist --tls-cert /nonexistent.pem
           rc=$?

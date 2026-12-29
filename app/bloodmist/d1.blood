@@ -1,0 +1,143 @@
+/// Opt-in Embedded Cloudflare D1 v4 REST Compatibility Layer (`--d1-compat`) for `bloodmist`.
+///
+/// Serves `/client/v4/accounts/:account_id/d1/database[/:db[/(query|raw|batch)]]` directly
+/// against the zero-socket in-process `bloodrow` (`rowstore.RowStore`) engine using the shared
+/// `rowproto` D1 codecs.
+namespace bloodmist
+
+priv fn d1_err(status_code: u32, status_line: str, code: u32, msg: str) -> daemon.DirectResponse {
+    json_resp(status_code, status_line, "${rowproto.encode_d1_error_json(code, msg)}\n")
+}
+
+priv fn map_d1_sql_err(e: rowstore.Error) -> daemon.DirectResponse {
+    match e {
+        .InvalidDbName => d1_err(400u32, "400 Bad Request", 7400u32, "Invalid database name.")
+        .InvalidSnapshotId => d1_err(400u32, "400 Bad Request", 7400u32, "Invalid snapshot identifier.")
+        .DbAlreadyExists => d1_err(409u32, "409 Conflict", 7409u32, "Database already exists.")
+        .DbNotFound => d1_err(404u32, "404 Not Found", 7404u32, "The requested database does not exist.")
+        .BlockedSql => d1_err(403u32, "403 Forbidden", 7500u32, "Statement blocked by tenant isolation policy.")
+        .ReadOnlyReplica => d1_err(403u32, "403 Forbidden", 7500u32, "Database is read-only.")
+        .SqlError => d1_err(400u32, "400 Bad Request", 7500u32, "SQL execution failed.")
+        .BookmarkNotReached => d1_err(503u32, "503 Service Unavailable", 7503u32, "Bookmark not reached.")
+        .ReplicationConflict => d1_err(409u32, "409 Conflict", 7409u32, "Replication conflict.")
+        .SnapshotNotFound => d1_err(404u32, "404 Not Found", 7404u32, "Snapshot not found.")
+        .IoError => d1_err(500u32, "500 Internal Server Error", 7500u32, "Storage I/O error.")
+    }
+}
+
+priv fn d1_db_size_after(sql_store: rowstore.RowStore, db: str) -> u64 needs { std.sys.Fs } {
+    let r: Result<rowstore.DbInfo, rowstore.Error> = try { .Ok(sql_store.db_info(db)?) } catch { e => .Err(e) }
+    match r {
+        .Ok(info) => info.size_bytes
+        .Err(_) => 0u64
+    }
+}
+
+/// Idempotently seeds a ready-to-query `"demo"` SQLite database when `bloodmist --d1-compat` starts
+/// so the `blood-web` Edge Console D1 Demo buttons work immediately out of the box.
+priv fn seed_d1_demo_db(mut sql_store: rowstore.RowStore) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let cr: Result<rowstore.DbInfo, rowstore.Error> = try { .Ok(sql_store.create_db("demo")?) } catch { e => .Err(e) }
+    let _ = cr
+    let m1: Result<bool, rowstore.Error> = try {
+        .Ok(sql_store.apply_migration(
+            "demo",
+            "001_edge_items",
+            "CREATE TABLE IF NOT EXISTS edge_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, component TEXT NOT NULL, region TEXT NOT NULL)",
+        )?)
+    } catch { e => .Err(e) }
+    let _ = m1
+    let m2: Result<bool, rowstore.Error> = try {
+        .Ok(sql_store.apply_migration(
+            "demo",
+            "002_seed_rows",
+            "INSERT OR IGNORE INTO edge_items (id, name, component, region) VALUES (1, 'bloodmist', 'edge-host', 'LOCAL'), (2, 'bloodrow', 'd1-compat-sqlite', 'LOCAL'), (3, 'b4', 'r2-erasure-store', 'LOCAL')",
+        )?)
+    } catch { e => .Err(e) }
+    let _ = m2
+}
+
+priv fn handle_embedded_d1(
+    mut sql_store: rowstore.RowStore,
+    method: str,
+    route: rowproto.D1Route,
+    body: [u8],
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    match route {
+        .ListOrCreate { .. } => {
+            if method == "GET" {
+                let list = sql_store.list_dbs()
+                let recs: Vec<rowproto.D1DbRecord> = []
+                for i in 0u64..list.len() {
+                    recs.push(rowproto.D1DbRecord {
+                        name: list[i].name.clone(),
+                        size_bytes: list[i].size_bytes,
+                        created_epoch_s: list[i].created_epoch_s,
+                    })
+                }
+                return json_resp(200u32, "200 OK", "${rowproto.encode_d1_db_list_json(recs)}\n")
+            }
+            if method == "POST" {
+                let name = match parse_json_str_field(body, "name") { .Some(v) => v, .None => "" }
+                let info = try { sql_store.create_db(name)? } catch { e => return map_d1_sql_err(e) }
+                let rec = rowproto.D1DbRecord { name: info.name, size_bytes: info.size_bytes, created_epoch_s: info.created_epoch_s }
+                return json_resp(200u32, "200 OK", "${rowproto.encode_d1_db_json(rec)}\n")
+            }
+            d1_err(405u32, "405 Method Not Allowed", 7405u32, "Method not allowed.")
+        }
+        .Database { db, .. } => {
+            if method == "GET" {
+                let info = try { sql_store.db_info(db)? } catch { e => return map_d1_sql_err(e) }
+                let rec = rowproto.D1DbRecord { name: info.name, size_bytes: info.size_bytes, created_epoch_s: info.created_epoch_s }
+                return json_resp(200u32, "200 OK", "${rowproto.encode_d1_db_json(rec)}\n")
+            }
+            if method == "DELETE" {
+                try { sql_store.drop_db(db)? } catch { e => return map_d1_sql_err(e) }
+                return json_resp(200u32, "200 OK", "${rowproto.encode_d1_delete_json()}\n")
+            }
+            d1_err(405u32, "405 Method Not Allowed", 7405u32, "Method not allowed.")
+        }
+        .Query { db, .. } | .Raw { db, .. } => {
+            let is_raw = route is .Raw { .. }
+            if method != "POST" { return d1_err(405u32, "405 Method Not Allowed", 7405u32, "Method not allowed.") }
+            let qreq = try { rowproto.parse_query_request_json(body)? } catch {
+                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements => {
+                    return d1_err(400u32, "400 Bad Request", 7400u32, "Malformed D1 SQL query request.")
+                }
+            }
+            let res = try { sql_store.query(db, qreq)? } catch { e => return map_d1_sql_err(e) }
+            let sz = d1_db_size_after(sql_store, db)
+            let bm = res.meta.bookmark.clone()
+            let extra = if bm.is_empty() {
+                "X-Bloodmist-Mode: direct\r\n"
+            } else {
+                "X-Bloodmist-Mode: direct\r\nx-d1-bookmark: ${bm}\r\n"
+            }
+            let options = rowproto.D1EncodeOptions { size_after: sz, is_primary: true, raw_rows: is_raw }
+            let payload = "${rowproto.encode_d1_query_json(res, options)}\n"
+            let pb = std.bytes.of_str(payload)
+            let bv = Vec.with_capacity<u8>(pb.len())
+            for i in 0u64..pb.len() { bv.push(pb[i]) }
+            daemon.DirectResponse {
+                status_code: 200u32,
+                status_line: "200 OK",
+                content_type: "application/json",
+                extra_headers: extra,
+                body: move bv,
+                content_length: pb.len(),
+                is_head: false,
+            }
+        }
+        .Batch { db, .. } => {
+            if method != "POST" { return d1_err(405u32, "405 Method Not Allowed", 7405u32, "Method not allowed.") }
+            let stmts = try { rowproto.parse_batch_request_json(body)? } catch {
+                rowproto.Error.InvalidJson | rowproto.Error.InvalidSql | rowproto.Error.InvalidDbName | rowproto.Error.InvalidBookmark | rowproto.Error.TooManyParams | rowproto.Error.TooManyStatements => {
+                    return d1_err(400u32, "400 Bad Request", 7400u32, "Malformed D1 SQL batch request.")
+                }
+            }
+            let rlist = try { sql_store.batch(db, stmts)? } catch { e => return map_d1_sql_err(e) }
+            let sz = d1_db_size_after(sql_store, db)
+            let options = rowproto.D1EncodeOptions { size_after: sz, is_primary: true, raw_rows: false }
+            json_resp(200u32, "200 OK", "${rowproto.encode_d1_batch_json(rlist, options)}\n")
+        }
+    }
+}
