@@ -21,12 +21,12 @@ Lock {
     LockedDep {
       name: "chunk"
       url: "https://github.com/mcroydon/b4.git"
-      version: "0.2.0"
-      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
-      hash: "blake3:e5c8b47f117b5cfb259cd930894b35de7ea0a51340039d91d2a8bec401ecf156"
+      version: "0.3.0"
+      commit: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
+      hash: "blake3:9ac39acc4ad5a4f3d9c65dd2a436c41cad2b2e47fd2d806b6bf2fc5d438f97f7"
       path: "pkg/chunk"
-      deps: ["rs"]
-      caps: [.Clock, .Fs, .Net]
+      deps: ["rs", "tls"]
+      caps: [.Clock, .Fs, .Net, .Random]
     }
     LockedDep {
       name: "daemon"
@@ -50,12 +50,12 @@ Lock {
     LockedDep {
       name: "engine"
       url: "https://github.com/mcroydon/b4.git"
-      version: "0.2.0"
-      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
-      hash: "blake3:6e1bf0386f2625878791dd36ee9ed300b0dbf7953ece0506253ca96fca3db468"
+      version: "0.3.0"
+      commit: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
+      hash: "blake3:91b8d481ee52f954d0b81ae097581ac86b205cf1cab2132cb8ff456467e50123"
       path: "pkg/engine"
       deps: ["chunk", "meta", "rs", "s3xml", "sigv4"]
-      caps: [.Clock, .Fs, .Net]
+      caps: [.Clock, .Fs, .Net, .Random]
     }
     LockedDep {
       name: "h1"
@@ -96,12 +96,12 @@ Lock {
     LockedDep {
       name: "meta"
       url: "https://github.com/mcroydon/b4.git"
-      version: "0.2.0"
-      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
-      hash: "blake3:0d6acbae450829227061640152c8b9da1780ec7be41ba9a63c9fb3a2242ac037"
+      version: "0.3.0"
+      commit: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
+      hash: "blake3:32f1b5896bb4db188c2b6b124beca08b24a6771fee5939ff649a56f3676da0c5"
       path: "pkg/meta"
       deps: ["chunk", "rs", "s3xml"]
-      caps: [.Clock, .Fs, .Net]
+      caps: [.Clock, .Fs, .Net, .Random]
     }
     LockedDep {
       name: "otel"
@@ -146,33 +146,33 @@ Lock {
       name: "rowproto"
       url: "https://github.com/mcroydon/bloodrow.git"
       version: "0.2.0"
-      commit: "f73df838f882103649b8ffc58d5559528267647c"
-      hash: "blake3:f68db429c46ee7096eee6a14ffcf54f6ad01e77f0cae09085558b16cc41b623b"
+      commit: "0d3032230835a56351b4667000d3dfcfd5e53729"
+      hash: "blake3:2202b8f1b8a57bf54b217639427c66137ea699cb114695a0f00053e972cceabf"
       path: "pkg/proto"
     }
     LockedDep {
       name: "rowstore"
       url: "https://github.com/mcroydon/bloodrow.git"
-      version: "0.2.0"
-      commit: "f73df838f882103649b8ffc58d5559528267647c"
-      hash: "blake3:a0ebd8d2c97b513b518519f394854608c846a61ddea612306f369e66f86def4b"
+      version: "0.3.0"
+      commit: "0d3032230835a56351b4667000d3dfcfd5e53729"
+      hash: "blake3:6d86996dd2335ca1ea981da028487c744dae233de494c87cbfcddc52300603e9"
       path: "pkg/engine"
-      deps: ["bsqlite", "rowproto"]
+      deps: ["bsqlite", "rowproto", "tls"]
       caps: [.Clock, .Fs, .Net, .Random, .Stdio]
     }
     LockedDep {
       name: "rs"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
-      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
-      hash: "blake3:2bb865889f1a0739f021bc9a1a1804d195c6e513f50c3d3a3846228723ac10ed"
+      commit: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
+      hash: "blake3:5c8eafde41a56b86ee62d6902bff8b434bc8bd19dcbe7eb8d5ddfeb5862ca313"
       path: "pkg/rs"
     }
     LockedDep {
       name: "s3xml"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
-      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+      commit: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
       hash: "blake3:3386be517f36c933534ad8a5463da6ca7e3172e572b3e7982e34acde780fe38a"
       path: "pkg/s3xml"
     }
@@ -180,7 +180,7 @@ Lock {
       name: "sigv4"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
-      commit: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+      commit: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
       hash: "blake3:93d6eb319e770b439d1bde61987c2062275586ee11bc495c7edb733a40eade8e"
       path: "pkg/sigv4"
     }
@@ -198,7 +198,7 @@ Lock {
       name: "store"
       url: "https://github.com/mcroydon/bloodkey.git"
       version: "0.1.0"
-      commit: "63558cf2c09b01de89bce2f4e4c522650991093a"
+      commit: "f80b8f1229826292a55658bee01df5c3ec8b72af"
       hash: "blake3:9a33efa5f4d92a214d37acebffc563583fb373b68ba16daba092812812571dbb"
       path: "pkg/store"
       caps: [.Clock]

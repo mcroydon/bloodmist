@@ -85,6 +85,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
             dist/bloodmist-linux-x86_64 \
             dist/bloodmist-macos-arm64 \
             dist/SHA256SUMS.txt \

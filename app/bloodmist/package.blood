@@ -8,7 +8,7 @@
 ///   - `bloodrow` (`pkg/engine` -> `rowstore`): in-process pure-Blood SQLite 3 database engine (zero sockets!)
 Package {
     name: "bloodmist"
-    version: "0.5.2"
+    version: "0.5.3"
     src: "."
     entry: "bloodmist.main"
     deps: [
@@ -35,7 +35,7 @@ Package {
             name: "store"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodkey.git"
-                rev: "63558cf2c09b01de89bce2f4e4c522650991093a"
+                rev: "f80b8f1229826292a55658bee01df5c3ec8b72af"
                 path: "pkg/store"
             }
             caps: [.Clock]
@@ -71,7 +71,7 @@ Package {
             name: "s3xml"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+                rev: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
                 path: "pkg/s3xml"
             }
             caps: []
@@ -80,34 +80,34 @@ Package {
             name: "chunk"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+                rev: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
                 path: "pkg/chunk"
             }
-            caps: [.Clock, .Fs, .Net]
+            caps: [.Clock, .Fs, .Net, .Random]
         }
         Dep {
             name: "meta"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+                rev: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
                 path: "pkg/meta"
             }
-            caps: [.Clock, .Fs, .Net]
+            caps: [.Clock, .Fs, .Net, .Random]
         }
         Dep {
             name: "engine"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "abc4cedfb37b25ce0eca6f64c33931ab100212d5"
+                rev: "d43a0224f90b0ef2bd00ed5892dbaca6ab94a637"
                 path: "pkg/engine"
             }
-            caps: [.Clock, .Fs, .Net]
+            caps: [.Clock, .Fs, .Net, .Random]
         }
         Dep {
             name: "rowproto"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodrow.git"
-                rev: "f73df838f882103649b8ffc58d5559528267647c"
+                rev: "0d3032230835a56351b4667000d3dfcfd5e53729"
                 path: "pkg/proto"
             }
             caps: []
@@ -116,7 +116,7 @@ Package {
             name: "rowstore"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodrow.git"
-                rev: "f73df838f882103649b8ffc58d5559528267647c"
+                rev: "0d3032230835a56351b4667000d3dfcfd5e53729"
                 path: "pkg/engine"
             }
             caps: [.Clock, .Fs, .Net, .Random, .Stdio]
