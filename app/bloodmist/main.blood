@@ -10,7 +10,7 @@
 ///     -> bloodkey `store.Store` (in-process Valkey data store with `petard:<app>:` isolation)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.4.0"
+priv const BLOODMIST_VERSION: str = "0.4.1"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
@@ -295,7 +295,7 @@ priv fn handle_embedded_sql(
     method: str
     req_path: str
     body: [u8]
-) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } {
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
     if req_path == "/sql/databases" || req_path == "/sql/databases/" {
         if method == "GET" {
             let list = sql_store.list_dbs()
@@ -795,6 +795,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     let _ = try { std.sys.Poll.close(mut poll)?; true } catch { std.sys.IoError { .. } => false }
     std.sys.Net.close_quiet(std.os.from_raw(raw_listener))
     let _ = std.sync.Mutex.into_inner(move bk_store)
+    rowstore.RowStore.close(move sql_store)
     daemon.DirectRuntime.close(move rt)
     0u8
 }

@@ -118,17 +118,17 @@ Lock {
     LockedDep {
       name: "rowproto"
       url: "https://github.com/mcroydon/bloodrow.git"
-      version: "0.1.1"
-      commit: "0bea0c55c9db8b4cc938903e221b1f775792dc43"
-      hash: "blake3:16b429b1790e7846dce26c9fef8eec07f4217e549c51911adb787a1e86d74384"
+      version: "0.2.0"
+      commit: "f73df838f882103649b8ffc58d5559528267647c"
+      hash: "blake3:f68db429c46ee7096eee6a14ffcf54f6ad01e77f0cae09085558b16cc41b623b"
       path: "pkg/proto"
     }
     LockedDep {
       name: "rowstore"
       url: "https://github.com/mcroydon/bloodrow.git"
-      version: "0.1.1"
-      commit: "0bea0c55c9db8b4cc938903e221b1f775792dc43"
-      hash: "blake3:e942b04fb2757cf063f9d6f074ea1f19b53fe7b17cc365902cd284f42aa11c6e"
+      version: "0.2.0"
+      commit: "f73df838f882103649b8ffc58d5559528267647c"
+      hash: "blake3:a0ebd8d2c97b513b518519f394854608c846a61ddea612306f369e66f86def4b"
       path: "pkg/engine"
       deps: ["bsqlite", "rowproto"]
       caps: [.Clock, .Fs, .Net, .Random, .Stdio]
