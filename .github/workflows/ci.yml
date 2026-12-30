@@ -26,6 +26,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+            ls -la /dev/kvm
+          fi
 
       - name: Install LLVM on macOS for wasm32 linking
         if: runner.os == 'macOS'
@@ -58,16 +62,44 @@ jobs:
           fi
           ./scripts/build.sh
 
-      - name: Smoke test bloodmist CLI, TLS, D1 compat, deploy and rate-limit flags
+      - name: Smoke test bloodmist CLI, TLS, D1 compat, deploy, workers, KV persistence and rate-limit flags
         run: |
           ./target/bloodmist --help | grep -q "tls-cert"
           ./target/bloodmist --help | grep -q "d1-compat"
           ./target/bloodmist --help | grep -q "enable-deploy"
           ./target/bloodmist --help | grep -q "rate-limit-rpm"
           ./target/bloodmist --help | grep -q "workers"
+          ./target/bloodmist --help | grep -q "kv-data"
           ./target/bloodmist --help | grep -q "sql-max-db-bytes"
+          ./target/bloodmist init --help | grep -q "bloodmist init"
+          ./target/bloodmist deploy --help | grep -q "bloodmist deploy"
+          ./target/bloodmist logs --help | grep -q "bloodmist logs"
           set +e
           ./target/bloodmist --tls-cert /nonexistent.pem
           rc=$?
           set -e
           test "$rc" -eq 2
+
+      - name: Build petard freestanding guests and run live hardware microVM probe suite
+        run: |
+          if [ "$(uname -s)" = "Linux" ] && [ ! -w /dev/kvm ]; then
+            echo "/dev/kvm not accessible on this runner; skipping live VM probes"
+            exit 0
+          fi
+          if [ "$(uname -s)" = "Darwin" ]; then
+            hv_ok=$(sysctl -n kern.hv_support 2>/dev/null || echo 0)
+            if [ "$hv_ok" != "1" ]; then
+              echo "Apple Hypervisor.framework unavailable on this runner; skipping live VM probes"
+              exit 0
+            fi
+          fi
+          git clone --depth 1 --branch v0.3.6 https://github.com/mcroydon/petard.git ../petard
+          (cd ../petard && chmod +x scripts/build_guests.sh && ./scripts/build_guests.sh)
+          python3 tools/direct_probe.py ./target/bloodmist
+          python3 tools/tls_probe.py ./target/bloodmist
+          python3 tools/otel_probe.py ./target/bloodmist
+          python3 tools/d1_compat_probe.py ./target/bloodmist
+          python3 tools/dev_deploy_probe.py ./target/bloodmist
+          python3 tools/triggers_ratelimit_probe.py ./target/bloodmist
+          python3 tools/multicore_probe.py ./target/bloodmist
+          python3 tools/prod_dx_probe.py ./target/bloodmist

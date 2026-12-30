@@ -1,0 +1,61 @@
+/// Embedded `bloodkey` KV Disk Persistence (`--kv-data <dir>`) using `bloodkey/pkg/persist`
+/// atomic `BKDB0001` snapshots (`0 unsafe`, zero FFI).
+namespace bloodmist
+
+priv const KV_SNAPSHOT_FILE: str = "bloodmist.bkdb"
+
+priv struct KvPersistState {
+    dir: str
+    loaded: bool
+    saves_total: u64
+    last_bytes: u64
+}
+
+priv fn kv_persist_open(dir: str, bk_store: std.sync.Mutex<store.Store>) -> std.sync.Mutex<KvPersistState> needs {
+    std.sys.Clock, std.sys.Fs
+} {
+    if dir.is_empty() {
+        return std.sync.Mutex.new(KvPersistState { dir: "", loaded: false, saves_total: 0u64, last_bytes: 0u64 })
+    }
+    let _ = try { std.sys.Fs.create_dir(dir)?; true } catch { std.sys.IoError { .. } => false }
+    let now_w = store.now_wall_ms()
+    let loaded = bk_store.with { mut st =>
+        match persist.load_snapshot(mut st, dir, KV_SNAPSHOT_FILE, now_w) {
+            .Ok(found) => found
+            .Err(_) => false
+        }
+    }
+    std.sync.Mutex.new(KvPersistState {
+        dir: dir.clone()
+        loaded
+        saves_total: 0u64
+        last_bytes: 0u64
+    })
+}
+
+priv fn kv_persist_save_now(kp_mu: std.sync.Mutex<KvPersistState>, bk_store: std.sync.Mutex<store.Store>) -> bool needs {
+    std.sys.Clock, std.sys.Fs
+} {
+    let dir = kp_mu.with { kp => kp.dir.clone() }
+    if dir.is_empty() { return false }
+    let now_w = store.now_wall_ms()
+    let res = bk_store.with { mut st =>
+        persist.save_snapshot(mut st, dir, KV_SNAPSHOT_FILE, persist.SnapshotFormat.Bkdb, now_w)
+    }
+    match res {
+        .Ok(sz) => {
+            kp_mu.with { mut kp =>
+                kp.saves_total = kp.saves_total + 1u64
+                kp.last_bytes = sz
+            }
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn kv_persist_on_write(kp_mu: std.sync.Mutex<KvPersistState>, bk_store: std.sync.Mutex<store.Store>) needs {
+    std.sys.Clock, std.sys.Fs
+} {
+    let _ = kv_persist_save_now(kp_mu, bk_store)
+}

@@ -1,16 +1,29 @@
-/// Multi-Core Lock-Free `mmap` Shared-Memory Worker Pool (`--workers N`) for `bloodmist`.
+/// Multi-Core Lock-Free `mmap` Shared-Memory Worker Pool (`--workers N`) with Bidirectional
+/// Storage RPC (`bloodkey` KV, `b4` R2, `bloodrow` SQL) for `bloodmist`.
 ///
 /// - On **Linux `/dev/kvm`**, `DirectRuntime.load_pool(..., workers)` creates `N` independent
 ///   in-process hardware VMs directly (`KVM_CREATE_VM` x N).
 /// - On **macOS Apple Silicon Hypervisor.framework** (where `hv_vm_create()` is process-scoped),
 ///   `ShmWorkerPool` spawns `N` child `bloodmist --worker-shm <ring>` processes communicating
-///   over cache-line-aligned C11 atomic `mmap` shared-memory rings (`hv.ShmChannel`) with zero
-///   TCP/Unix-socket framing overhead, enabling true multi-core parallel microVM execution!
+///   over cache-line-aligned C11 atomic `mmap` shared-memory rings (`hv.ShmChannel`).
+/// - When a child microVM invokes a KV, R2, or SQL hypercall, it sends a compact binary
+///   `SHM_STORAGE_RPC_STATUS` sub-RPC over the same lock-free ring to the coordinator's single
+///   linearizable in-process `bloodkey` / `b4` / `bloodrow` stores, receives the result in ~10 us,
+///   and resumes — scaling BOTH stateless and stateful workers across all CPU cores!
 namespace bloodmist
 
 priv const SHM_SLOT_CAP: u64 = 4_194_304u64 // 4 MiB per direction
 priv const SHM_READY_FLAG: u32 = 1u32
 priv const SHM_REQ_FLAG: u32 = 2u32
+priv const SHM_STORAGE_REPLY_FLAG: u32 = 3u32
+priv const SHM_STORAGE_RPC_STATUS: u32 = 0x7FFF_0001u32
+
+priv const RPC_OP_KV_GET: u8 = 1u8
+priv const RPC_OP_KV_SET: u8 = 2u8
+priv const RPC_OP_R2_GET: u8 = 3u8
+priv const RPC_OP_R2_PUT: u8 = 4u8
+priv const RPC_OP_R2_DEL: u8 = 5u8
+priv const RPC_OP_SQL_QUERY: u8 = 6u8
 
 priv struct ShmSlotMeta {
     pid: i32
@@ -20,16 +33,20 @@ priv struct ShmSlotMeta {
     rl_limit: u64
     rl_remaining: u64
     child_tp: str
-    started_ms: u64
+    req_method: str
+    req_path: str
+    started_ns: u64
 }
 
 priv linear struct ShmWorkerPool {
     channels: Vec<hv.ShmChannel>
     meta: Vec<ShmSlotMeta>
+    initial_apps: Vec<str>
     next_rr: u64
     inflight: u64
     dispatched_total: u64
     parallel_peak: u64
+    storage_rpcs_total: u64
 }
 
 priv struct ShmSubmitMeta {
@@ -38,17 +55,21 @@ priv struct ShmSubmitMeta {
     rl_limit: u64
     rl_remaining: u64
     child_tp: str
-    now_ms: u64
+    req_method: str
+    req_path: str
+    started_ns: u64
 }
 
 priv fn shm_pool_empty() -> ShmWorkerPool {
     ShmWorkerPool {
         channels: Vec.new_linear<hv.ShmChannel>()
         meta: Vec.new<ShmSlotMeta>()
+        initial_apps: Vec.new<str>()
         next_rr: 0u64
         inflight: 0u64
         dispatched_total: 0u64
         parallel_peak: 0u64
+        storage_rpcs_total: 0u64
     }
 }
 
@@ -66,7 +87,7 @@ priv fn shm_pool_close(move pool: ShmWorkerPool) needs { hv.Sys } {
 
 /// Spawns `count` child `bloodmist --worker-shm` processes on platforms where hardware VMs are
 /// process-scoped (macOS HVF). Returns an empty pool on Linux KVM or when `count <= 1`.
-priv fn shm_pool_start(config_path: str, count: u64) -> ShmWorkerPool needs {
+priv fn shm_pool_start(config_path: str, count: u64, rt: daemon.DirectRuntime) -> ShmWorkerPool needs {
     hv.Sys, std.sys.Process, std.sys.Stdio
 } {
     if count <= 1u64 || hv.supports_inproc_pool() {
@@ -77,6 +98,11 @@ priv fn shm_pool_start(config_path: str, count: u64) -> ShmWorkerPool needs {
     let .Ok(self_exe) = self_res else {
         std.sys.Stdio.eprintln("bloodmist: cannot resolve self_path for SHM worker pool; running single-worker")
         return shm_pool_empty()
+    }
+
+    let initial_apps = Vec.with_capacity<str>(rt.apps.len())
+    for i in 0u64..rt.apps.len() {
+        initial_apps.push(rt.apps[i].name.clone())
     }
 
     let parent_pid = std.sys.Process.pid()
@@ -90,7 +116,7 @@ priv fn shm_pool_start(config_path: str, count: u64) -> ShmWorkerPool needs {
         } catch { e => .Err(e) }
         let .Ok(ch) = move ch_res else {
             std.sys.Stdio.eprintln("bloodmist: shm_create failed for worker ${wi}")
-            shm_pool_close(ShmWorkerPool { channels: move channels, meta, next_rr: 0u64, inflight: 0u64, dispatched_total: 0u64, parallel_peak: 0u64 })
+            shm_pool_close(ShmWorkerPool { channels: move channels, meta, initial_apps, next_rr: 0u64, inflight: 0u64, dispatched_total: 0u64, parallel_peak: 0u64, storage_rpcs_total: 0u64 })
             return shm_pool_empty()
         }
 
@@ -115,13 +141,15 @@ priv fn shm_pool_start(config_path: str, count: u64) -> ShmWorkerPool needs {
                     rl_limit: 0u64
                     rl_remaining: 0u64
                     child_tp: ""
-                    started_ms: 0u64
+                    req_method: ""
+                    req_path: ""
+                    started_ns: 0u64
                 })
             }
             .Err(_) => {
                 hv.ShmChannel.close_and_unlink(move ch)
                 std.sys.Stdio.eprintln("bloodmist: spawn_worker_process failed for worker ${wi}")
-                shm_pool_close(ShmWorkerPool { channels: move channels, meta, next_rr: 0u64, inflight: 0u64, dispatched_total: 0u64, parallel_peak: 0u64 })
+                shm_pool_close(ShmWorkerPool { channels: move channels, meta, initial_apps, next_rr: 0u64, inflight: 0u64, dispatched_total: 0u64, parallel_peak: 0u64, storage_rpcs_total: 0u64 })
                 return shm_pool_empty()
             }
         }
@@ -138,7 +166,7 @@ priv fn shm_pool_start(config_path: str, count: u64) -> ShmWorkerPool needs {
         }
         if !ready {
             std.sys.Stdio.eprintln("bloodmist: SHM worker ${wi} failed readiness handshake")
-            shm_pool_close(ShmWorkerPool { channels: move channels, meta, next_rr: 0u64, inflight: 0u64, dispatched_total: 0u64, parallel_peak: 0u64 })
+            shm_pool_close(ShmWorkerPool { channels: move channels, meta, initial_apps, next_rr: 0u64, inflight: 0u64, dispatched_total: 0u64, parallel_peak: 0u64, storage_rpcs_total: 0u64 })
             return shm_pool_empty()
         }
     }
@@ -146,16 +174,35 @@ priv fn shm_pool_start(config_path: str, count: u64) -> ShmWorkerPool needs {
     ShmWorkerPool {
         channels: move channels
         meta
+        initial_apps
         next_rr: 0u64
         inflight: 0u64
         dispatched_total: 0u64
         parallel_peak: 0u64
+        storage_rpcs_total: 0u64
     }
 }
 
-/// Returns `true` if `req_path` routes to a stateless compute worker (`allow_kv/r2/sql == false`)
-/// eligible for lock-free multi-process SHM offload without splitting in-process storage state.
-priv fn shm_pool_can_offload(rt: daemon.DirectRuntime, host: str, req_path: str) -> bool {
+/// Marks an app ineligible for SHM offload after live deploy/delete/hot-reload so dynamically
+/// updated apps always execute immediately in the coordinator's fresh `DirectRuntime`.
+priv fn shm_pool_invalidate_app(mut pool: ShmWorkerPool, app_name: str) {
+    let kept = Vec.with_capacity<str>(pool.initial_apps.len())
+    for i in 0u64..pool.initial_apps.len() {
+        if pool.initial_apps[i] != app_name {
+            kept.push(pool.initial_apps[i].clone())
+        }
+    }
+    pool.initial_apps = kept
+}
+
+priv fn shm_pool_invalidate_all(mut pool: ShmWorkerPool) {
+    pool.initial_apps.clear()
+}
+
+/// Returns `true` if `req_path` routes to a non-static microVM app loaded in the SHM child workers
+/// (supporting BOTH stateless and stateful KV/R2/SQL workers via bidirectional SHM storage RPC!).
+priv fn shm_pool_can_offload(pool: ShmWorkerPool, rt: daemon.DirectRuntime, host: str, req_path: str) -> bool {
+    if pool.channels.is_empty() || pool.initial_apps.is_empty() { return false }
     if req_path.starts_with("/v1/") || req_path == "/health" || req_path == "/metrics" {
         return false
     }
@@ -172,13 +219,13 @@ priv fn shm_pool_can_offload(rt: daemon.DirectRuntime, host: str, req_path: str)
             }
         }
     }
-    match best_idx {
-        .Some(idx) => {
-            let a = rt.apps[idx]
-            a.kind != .Static && !a.pol.allow_kv && !a.pol.allow_r2 && !a.pol.allow_sql
-        }
-        .None => false
+    let .Some(idx) = best_idx else { return false }
+    if rt.apps[idx].kind == .Static { return false }
+    let aname = rt.apps[idx].name
+    for i in 0u64..pool.initial_apps.len() {
+        if pool.initial_apps[i] == aname { return true }
     }
+    false
 }
 
 /// Submits a parsed `DirectRequest` non-blockingly to an idle SHM child worker process.
@@ -213,7 +260,9 @@ priv fn shm_pool_try_submit(
     pool.meta[wi].rl_limit = smeta.rl_limit
     pool.meta[wi].rl_remaining = smeta.rl_remaining
     pool.meta[wi].child_tp = smeta.child_tp.clone()
-    pool.meta[wi].started_ms = smeta.now_ms
+    pool.meta[wi].req_method = smeta.req_method.clone()
+    pool.meta[wi].req_path = smeta.req_path.clone()
+    pool.meta[wi].started_ns = smeta.started_ns
     pool.next_rr = (wi + 1u64) % n
     pool.inflight = pool.inflight + 1u64
     pool.dispatched_total = pool.dispatched_total + 1u64
@@ -223,75 +272,304 @@ priv fn shm_pool_try_submit(
     true
 }
 
-/// Non-blockingly drains completed replies from all busy SHM worker slots and writes HTTP
-/// responses back to their waiting client sockets.
+// ---------------------------------------------------------------------------
+// Compact Binary Bidirectional Storage RPC Codec (Child MicroVM <-> Coordinator)
+// ---------------------------------------------------------------------------
+
+priv fn rpc_push_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xffu32).to_u8())
+    out.push(((v >> 8u32) & 0xffu32).to_u8())
+    out.push(((v >> 16u32) & 0xffu32).to_u8())
+    out.push(((v >> 24u32) & 0xffu32).to_u8())
+}
+
+priv fn rpc_push_u64(mut out: Vec<u8>, v: u64) {
+    for i in 0u64..8u64 { out.push(((v >> (i * 8u64)) & 0xffu64).to_u8()) }
+}
+
+priv fn rpc_push_bytes(mut out: Vec<u8>, data: [u8]) {
+    rpc_push_u32(mut out, data.len().to_u32())
+    for i in 0u64..data.len() { out.push(data[i]) }
+}
+
+priv fn rpc_push_str(mut out: Vec<u8>, s: str) {
+    rpc_push_bytes(mut out, std.bytes.of_str(s))
+}
+
+priv fn rpc_read_u32(buf: [u8], mut pos: u64) -> Option<u32> {
+    if pos + 4u64 > buf.len() { return .None }
+    let v = buf[pos].to_u32()
+        | (buf[pos + 1u64].to_u32() << 8u32)
+        | (buf[pos + 2u64].to_u32() << 16u32)
+        | (buf[pos + 3u64].to_u32() << 24u32)
+    pos = pos + 4u64
+    .Some(v)
+}
+
+priv fn rpc_read_u64(buf: [u8], mut pos: u64) -> Option<u64> {
+    if pos + 8u64 > buf.len() { return .None }
+    let v = 0u64
+    for i in 0u64..8u64 { v = v | (buf[pos + i].to_u64() << (i * 8u64)) }
+    pos = pos + 8u64
+    .Some(v)
+}
+
+priv fn rpc_read_bytes(buf: [u8], mut pos: u64) -> Option<Vec<u8>> {
+    let .Some(n32) = rpc_read_u32(buf, mut pos) else { return .None }
+    let n = n32.to_u64()
+    if pos + n > buf.len() { return .None }
+    let out = Vec.with_capacity<u8>(n)
+    for i in pos..(pos + n) { out.push(buf[i]) }
+    pos = pos + n
+    .Some(out)
+}
+
+priv fn rpc_read_str(buf: [u8], mut pos: u64) -> Option<str> {
+    let .Some(bs) = rpc_read_bytes(buf, mut pos) else { return .None }
+    .Some(std.text.from_utf8_lossy(bs))
+}
+
+/// Executes one bidirectional storage RPC received from a child HVF worker against the
+/// coordinator's single linearizable in-process `bloodkey`, `b4`, and `bloodrow` stores.
+priv fn handle_shm_storage_rpc(
+    req: [u8]
+    bk_store: std.sync.Mutex<store.Store>
+    r2_store: std.sync.Mutex<engine.B4Store>
+    mut sql_store: rowstore.RowStore
+    kv_persist: std.sync.Mutex<KvPersistState>
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } {
+    if req.is_empty() { return [0u8] }
+    let op = req[0u64]
+    let pos = 1u64
+
+    if op == RPC_OP_KV_GET {
+        let .Some(k) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let .Some(max_cap) = rpc_read_u64(req, mut pos) else { return [0u8] }
+        let now_kv = store.now_wall_ms()
+        let found_opt: Option<Vec<u8>> = bk_store.with { mut st =>
+            match st.get_string(0u64, store.Key.from_str(k), now_kv) {
+                .Hit { data } => {
+                    let dv = data.view_of()
+                    let lim = if dv.len() < max_cap { dv.len() } else { max_cap }
+                    let out = Vec.with_capacity<u8>(lim)
+                    for i in 0u64..lim { out.push(dv[i]) }
+                    .Some(move out)
+                }
+                _ => .None
+            }
+        }
+        return match found_opt {
+            .Some(v) => {
+                let rep = Vec.with_capacity<u8>(1u64 + v.len())
+                rep.push(1u8)
+                for i in 0u64..v.len() { rep.push(v[i]) }
+                rep
+            }
+            .None => [0u8]
+        }
+    }
+
+    if op == RPC_OP_KV_SET {
+        let .Some(k) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let .Some(val) = rpc_read_bytes(req, mut pos) else { return [0u8] }
+        let now_kv = store.now_wall_ms()
+        let vb = std.bytes.Bytes.with_capacity(val.len())
+        vb.push_bytes(val)
+        let ok = bk_store.with { mut st =>
+            match st.set_string(0u64, store.Key.from_str(k), move vb, store.SetOptions {}, now_kv) {
+                .Ok { .. } => true
+                _ => false
+            }
+        }
+        if ok { kv_persist_on_write(kv_persist, bk_store) }
+        return [if ok { 1u8 } else { 0u8 }]
+    }
+
+    if op == RPC_OP_R2_GET {
+        let .Some(bucket) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let .Some(key) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let .Some(max_cap) = rpc_read_u64(req, mut pos) else { return [0u8] }
+        let found_opt: Option<Vec<u8>> = r2_store.with { mut r2 =>
+            let gr: Result<engine.GetResult, engine.Error> = try { .Ok(r2.get_object(bucket, key, "")?) } catch { e => .Err(e) }
+            match gr {
+                .Ok(got) => {
+                    let lim = if got.data.len() < max_cap { got.data.len() } else { max_cap }
+                    let out = Vec.with_capacity<u8>(lim)
+                    for i in 0u64..lim { out.push(got.data[i]) }
+                    .Some(move out)
+                }
+                .Err(_) => .None
+            }
+        }
+        return match found_opt {
+            .Some(v) => {
+                let rep = Vec.with_capacity<u8>(1u64 + v.len())
+                rep.push(1u8)
+                for i in 0u64..v.len() { rep.push(v[i]) }
+                rep
+            }
+            .None => [0u8]
+        }
+    }
+
+    if op == RPC_OP_R2_PUT {
+        let .Some(bucket) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let .Some(key) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let .Some(val) = rpc_read_bytes(req, mut pos) else { return [0u8] }
+        let ok = r2_store.with { mut r2 =>
+            let cr: Result<bool, engine.Error> = try { r2.create_bucket(bucket.clone())?; .Ok(true) } catch { e => .Err(e) }
+            let _ = cr
+            let pr: Result<engine.PutResult, engine.Error> = try {
+                .Ok(r2.put_object(bucket, key, val, engine.PutOptions.default())?)
+            } catch { e => .Err(e) }
+            pr is .Ok(_)
+        }
+        return [if ok { 1u8 } else { 0u8 }]
+    }
+
+    if op == RPC_OP_R2_DEL {
+        let .Some(bucket) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let .Some(key) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let ok = r2_store.with { mut r2 =>
+            let dr: Result<bool, engine.Error> = try { let _ = r2.delete_object(bucket, key, "")?; .Ok(true) } catch { e => .Err(e) }
+            dr is .Ok(_)
+        }
+        return [if ok { 1u8 } else { 0u8 }]
+    }
+
+    if op == RPC_OP_SQL_QUERY {
+        let .Some(db) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let .Some(sql_s) = rpc_read_str(req, mut pos) else { return [0u8] }
+        let .Some(max_cap) = rpc_read_u64(req, mut pos) else { return [0u8] }
+        let cd: Result<rowstore.DbInfo, rowstore.Error> = try { .Ok(sql_store.create_db(db)?) } catch { e => .Err(e) }
+        let _ = cd
+        let qreq = rowproto.QueryRequest { sql: sql_s, params: [], bookmark: "" }
+        let qr: Result<rowproto.QueryResult, rowstore.Error> = try { .Ok(sql_store.query(db, qreq)?) } catch { e => .Err(e) }
+        return match qr {
+            .Ok(res) => {
+                let jb = std.bytes.of_str(rowproto.encode_query_result_json(res))
+                let lim = if jb.len() < max_cap { jb.len() } else { max_cap }
+                let rep = Vec.with_capacity<u8>(1u64 + lim)
+                rep.push(1u8)
+                for i in 0u64..lim { rep.push(jb[i]) }
+                rep
+            }
+            .Err(_) => [0u8]
+        }
+    }
+
+    [0u8]
+}
+
+/// Non-blockingly drains bidirectional storage RPCs and completed HTTP replies from all busy
+/// SHM worker slots, writing finished responses back to their waiting client sockets.
 priv fn shm_pool_drain_replies(
     mut pool: ShmWorkerPool
     mut slots: Vec<ClientSlot>
     mut tls_rt: TlsRuntime
     mut poll: std.sys.Poller
+    bk_store: std.sync.Mutex<store.Store>
+    r2_store: std.sync.Mutex<engine.B4Store>
+    mut sql_store: rowstore.RowStore
+    kv_persist: std.sync.Mutex<KvPersistState>
+    mut log_ring: LogRing
     now_ms: u64
-) needs { hv.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+) needs { hv.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let n = pool.channels.len()
-    for wi in 0u64..n {
-        if !pool.meta[wi].busy { continue }
-        let collect_res: Result<Option<hv.ShmMessage>, hv.Error> = try {
-            .Ok(pool.channels[wi].try_collect(SHM_SLOT_CAP)?)
-        } catch { e => .Err(e) }
-        match collect_res {
-            .Ok(.None) => {}
-            .Ok(.Some(msg)) => {
-                let cidx = pool.meta[wi].client_idx
-                let ka = pool.meta[wi].keep_alive
-                let rlim = pool.meta[wi].rl_limit
-                let rrem = pool.meta[wi].rl_remaining
-                let ctp = pool.meta[wi].child_tp.clone()
-                pool.meta[wi].busy = false
-                if pool.inflight > 0u64 { pool.inflight = pool.inflight - 1u64 }
+    for _ in 0u64..16u64 {
+        let saw_rpc = false
+        for wi in 0u64..n {
+            if !pool.meta[wi].busy { continue }
+            let collect_res: Result<Option<hv.ShmMessage>, hv.Error> = try {
+                .Ok(pool.channels[wi].try_collect(SHM_SLOT_CAP)?)
+            } catch { e => .Err(e) }
+            match collect_res {
+                .Ok(.None) => {}
+                .Ok(.Some(msg)) => {
+                    if msg.code == SHM_STORAGE_RPC_STATUS {
+                        saw_rpc = true
+                        pool.storage_rpcs_total = pool.storage_rpcs_total + 1u64
+                        let rep_bytes = handle_shm_storage_rpc(msg.payload, bk_store, r2_store, mut sql_store, kv_persist)
+                        let _ = try { pool.channels[wi].submit(rep_bytes, SHM_STORAGE_REPLY_FLAG)?; true } catch { hv.Error { .. } => false }
+                        continue
+                    }
 
-                if cidx < slots.len() && slots[cidx].alive {
-                    slots[cidx].in_flight = false
-                    slots[cidx].last_active_ms = now_ms
-                    let dresp = match daemon.decode_direct_response_shm(msg.payload) {
-                        .Some(r) => r
-                        .None => json_resp(500u32, "500 Internal Server Error", "{\"error\":\"shm_decode_failed\"}\n")
-                    }
-                    if rlim > 0u64 {
-                        dresp.extra_headers = "${dresp.extra_headers}X-RateLimit-Limit: ${rlim}\r\nX-RateLimit-Remaining: ${rrem}\r\n"
-                    }
-                    if !ctp.is_empty() {
-                        dresp.extra_headers = "${dresp.extra_headers}traceparent: ${ctp}\r\n"
-                    }
-                    let sent_ok = send_direct_resp(mut slots[cidx], mut tls_rt, cidx, dresp, ka)
-                    if !sent_ok || !ka {
-                        if slots[cidx].is_tls && !slots[cidx].wire_tx.is_empty() && sent_ok {
-                            slots[cidx].close_after_flush = true
-                            sync_slot_poll_interest(mut poll, cidx, slots[cidx])
-                        } else {
-                            close_slot(mut slots, mut tls_rt, mut poll, cidx)
+                    let cidx = pool.meta[wi].client_idx
+                    let ka = pool.meta[wi].keep_alive
+                    let rlim = pool.meta[wi].rl_limit
+                    let rrem = pool.meta[wi].rl_remaining
+                    let ctp = pool.meta[wi].child_tp.clone()
+                    let rmethod = pool.meta[wi].req_method.clone()
+                    let rpath = pool.meta[wi].req_path.clone()
+                    let dur_us = (std.sys.Clock.now() - pool.meta[wi].started_ns) / 1000u64
+                    pool.meta[wi].busy = false
+                    if pool.inflight > 0u64 { pool.inflight = pool.inflight - 1u64 }
+
+                    if cidx < slots.len() && slots[cidx].alive {
+                        slots[cidx].in_flight = false
+                        slots[cidx].last_active_ms = now_ms
+                        let dresp = match daemon.decode_direct_response_shm(msg.payload) {
+                            .Some(r) => r
+                            .None => json_resp(500u32, "500 Internal Server Error", "{\"error\":\"shm_decode_failed\"}\n")
                         }
-                    } else if slots[cidx].is_tls {
-                        sync_slot_poll_interest(mut poll, cidx, slots[cidx])
+                        let sc = dresp.status_code
+                        log_ring_record(mut log_ring, LogRecordInput {
+                            ts_ms: now_ms,
+                            method: rmethod,
+                            path: rpath,
+                            status: sc,
+                            worker: "shm-${wi}",
+                            duration_us: dur_us,
+                            detail: "",
+                        })
+                        if rlim > 0u64 {
+                            dresp.extra_headers = "${dresp.extra_headers}X-RateLimit-Limit: ${rlim}\r\nX-RateLimit-Remaining: ${rrem}\r\n"
+                        }
+                        if !ctp.is_empty() {
+                            dresp.extra_headers = "${dresp.extra_headers}traceparent: ${ctp}\r\n"
+                        }
+                        let sent_ok = send_direct_resp(mut slots[cidx], mut tls_rt, cidx, dresp, ka)
+                        if !sent_ok || !ka {
+                            if slots[cidx].is_tls && !slots[cidx].wire_tx.is_empty() && sent_ok {
+                                slots[cidx].close_after_flush = true
+                                sync_slot_poll_interest(mut poll, cidx, slots[cidx])
+                            } else {
+                                close_slot(mut slots, mut tls_rt, mut poll, cidx)
+                            }
+                        } else if slots[cidx].is_tls {
+                            sync_slot_poll_interest(mut poll, cidx, slots[cidx])
+                        }
                     }
                 }
-            }
-            .Err(_) => {
-                let cidx = pool.meta[wi].client_idx
-                pool.meta[wi].busy = false
-                if pool.inflight > 0u64 { pool.inflight = pool.inflight - 1u64 }
-                if cidx < slots.len() && slots[cidx].alive {
-                    slots[cidx].in_flight = false
-                    send_simple_err(mut slots[cidx], mut tls_rt, cidx, "502 Bad Gateway", "{\"error\":\"shm_worker_failed\"}\n")
-                    close_slot(mut slots, mut tls_rt, mut poll, cidx)
+                .Err(_) => {
+                    let cidx = pool.meta[wi].client_idx
+                    pool.meta[wi].busy = false
+                    if pool.inflight > 0u64 { pool.inflight = pool.inflight - 1u64 }
+                    if cidx < slots.len() && slots[cidx].alive {
+                        slots[cidx].in_flight = false
+                        send_simple_err(mut slots[cidx], mut tls_rt, cidx, "502 Bad Gateway", "{\"error\":\"shm_worker_failed\"}\n")
+                        close_slot(mut slots, mut tls_rt, mut poll, cidx)
+                    }
                 }
             }
         }
+        if !saw_rpc { break }
+    }
+}
+
+priv fn shm_worker_storage_rpc(ch: hv.ShmChannel, frame: [u8]) -> Option<Vec<u8>> needs { hv.Sys } {
+    let sent = try { ch.send_reply(SHM_STORAGE_RPC_STATUS, frame)?; true } catch { hv.Error { .. } => false }
+    if !sent { return .None }
+    let rep_res: Result<Option<hv.ShmMessage>, hv.Error> = try { .Ok(ch.poll_request(5000u32)?) } catch { e => .Err(e) }
+    match rep_res {
+        .Ok(.Some(m)) => if m.code == SHM_STORAGE_REPLY_FLAG { .Some(m.payload) } else { .None }
+        _ => .None
     }
 }
 
 /// Child process entrypoint (`bloodmist --worker-shm <ring> --config <manifest> --worker-id <id>`):
-/// owns its own dedicated Apple Silicon HVF / Linux KVM microVM and serves requests directly
-/// out of shared memory with zero TCP/Unix-socket I/O.
+/// owns its own dedicated Apple Silicon HVF / Linux KVM microVM and serves BOTH stateless and
+/// stateful (KV/R2/SQL) worker requests over lock-free shared memory.
 priv fn run_shm_worker(shm_path: str, config_path: str, worker_id: u64) -> u8 needs {
     hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio
 } {
@@ -325,7 +603,78 @@ priv fn run_shm_worker(shm_path: str, config_path: str, worker_id: u64) -> u8 ne
                 } else {
                     let dresp = match daemon.decode_direct_request_shm(msg.payload) {
                         .Some(dreq) => {
-                            let r = rt.dispatch(dreq, { _k, _c => .None }, { _k, _v => false })
+                            let r = rt.dispatch_with_storage(
+                                dreq,
+                                { k, max_cap =>
+                                    let f: Vec<u8> = [RPC_OP_KV_GET]
+                                    rpc_push_str(mut f, k)
+                                    rpc_push_u64(mut f, max_cap)
+                                    match shm_worker_storage_rpc(ch, f) {
+                                        .Some(rep) => if !rep.is_empty() && rep[0u64] == 1u8 {
+                                            let out = Vec.with_capacity<u8>(rep.len() - 1u64)
+                                            for i in 1u64..rep.len() { out.push(rep[i]) }
+                                            .Some(move out)
+                                        } else { .None }
+                                        .None => .None
+                                    }
+                                },
+                                { k, val =>
+                                    let f: Vec<u8> = [RPC_OP_KV_SET]
+                                    rpc_push_str(mut f, k)
+                                    rpc_push_bytes(mut f, val)
+                                    match shm_worker_storage_rpc(ch, f) {
+                                        .Some(rep) => !rep.is_empty() && rep[0u64] == 1u8
+                                        .None => false
+                                    }
+                                },
+                                { bucket, key, max_cap =>
+                                    let f: Vec<u8> = [RPC_OP_R2_GET]
+                                    rpc_push_str(mut f, bucket)
+                                    rpc_push_str(mut f, key)
+                                    rpc_push_u64(mut f, max_cap)
+                                    match shm_worker_storage_rpc(ch, f) {
+                                        .Some(rep) => if !rep.is_empty() && rep[0u64] == 1u8 {
+                                            let out = Vec.with_capacity<u8>(rep.len() - 1u64)
+                                            for i in 1u64..rep.len() { out.push(rep[i]) }
+                                            .Some(move out)
+                                        } else { .None }
+                                        .None => .None
+                                    }
+                                },
+                                { bucket, key, val =>
+                                    let f: Vec<u8> = [RPC_OP_R2_PUT]
+                                    rpc_push_str(mut f, bucket)
+                                    rpc_push_str(mut f, key)
+                                    rpc_push_bytes(mut f, val)
+                                    match shm_worker_storage_rpc(ch, f) {
+                                        .Some(rep) => !rep.is_empty() && rep[0u64] == 1u8
+                                        .None => false
+                                    }
+                                },
+                                { bucket, key =>
+                                    let f: Vec<u8> = [RPC_OP_R2_DEL]
+                                    rpc_push_str(mut f, bucket)
+                                    rpc_push_str(mut f, key)
+                                    match shm_worker_storage_rpc(ch, f) {
+                                        .Some(rep) => !rep.is_empty() && rep[0u64] == 1u8
+                                        .None => false
+                                    }
+                                },
+                                { db, sql_s, max_cap =>
+                                    let f: Vec<u8> = [RPC_OP_SQL_QUERY]
+                                    rpc_push_str(mut f, db)
+                                    rpc_push_str(mut f, sql_s)
+                                    rpc_push_u64(mut f, max_cap)
+                                    match shm_worker_storage_rpc(ch, f) {
+                                        .Some(rep) => if !rep.is_empty() && rep[0u64] == 1u8 {
+                                            let out = Vec.with_capacity<u8>(rep.len() - 1u64)
+                                            for i in 1u64..rep.len() { out.push(rep[i]) }
+                                            .Some(move out)
+                                        } else { .None }
+                                        .None => .None
+                                    }
+                                },
+                            )
                             r.extra_headers = "${r.extra_headers}X-Bloodmist-Worker: shm-${worker_id}\r\n"
                             r
                         }

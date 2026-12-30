@@ -8,7 +8,7 @@
 ///   - `bloodrow` (`pkg/engine` -> `rowstore`): in-process pure-Blood SQLite 3 database engine (zero sockets!)
 Package {
     name: "bloodmist"
-    version: "0.5.6"
+    version: "0.5.7"
     src: "."
     entry: "bloodmist.main"
     deps: [
@@ -35,10 +35,19 @@ Package {
             name: "store"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodkey.git"
-                rev: "f80b8f1229826292a55658bee01df5c3ec8b72af"
+                rev: "7132930ecbc50fa098620de55a5e065a342dd722"
                 path: "pkg/store"
             }
             caps: [.Clock]
+        }
+        Dep {
+            name: "persist"
+            source: .Git {
+                url: "https://github.com/mcroydon/bloodkey.git"
+                rev: "7132930ecbc50fa098620de55a5e065a342dd722"
+                path: "pkg/persist"
+            }
+            caps: [.Clock, .Fs]
         }
         Dep {
             name: "abi"

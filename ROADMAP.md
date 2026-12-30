@@ -25,3 +25,21 @@
   - Linux `/dev/kvm`: in-process N-VM hardware pool via `petard v0.3.5` `DirectRuntime.load_pool` (`KVM_CREATE_VM` × N) + full Linux ARM64 `/dev/kvm` support
   - macOS Apple Silicon HVF: lock-free C11 atomic `mmap` shared-memory ring IPC (`hv.ShmChannel`) across `N` child `bloodmist --worker-shm` processes with non-blocking reactor dispatch, `/v1/pool/stats`, and `tools/multicore_probe.py`
 - [x] **Storage & database hardening (`b4 v0.3.1` + `bloodrow v0.3.2`):** bounded 4 MiB RS striping & proactive bit-rot scrubber (`POST /v1/r2/scrub`, `/v1/r2/stats`, `/metrics`), plus `bloodrow` `BLRF` WAL-frame replication, automatic `bloodpact` op-log compaction, and per-tenant `--sql-max-db-bytes` / `--sql-query-timeout-ms` quotas (`/v1/sql/stats`, `413` on quota exceeded)
+
+## v0.5.7 — Production Single-Binary Durability, Bidirectional SHM Storage RPC & CLI DX ✅ (Current: v0.5.7)
+- [x] **Embedded `bloodkey` KV disk persistence (`--kv-data`, `app/bloodmist/kv_persist.blood`):** Wired `bloodkey/pkg/persist` atomic `BKDB0001` snapshots (`POST /v1/kv/save`, `/v1/kv/stats`, `/metrics`) so KV, R2, and SQL are all crash-durable across restarts
+- [x] **Bidirectional `ShmChannel` storage RPC (`app/bloodmist/shm_pool.blood`):** Stateful KV/R2/SQL microVM workers on macOS HVF `--workers N` invoke coordinator-hosted `bloodkey`, `b4`, and `bloodrow` over lock-free `mmap` SHM with linearizable state (`shm_storage_rpcs_total`)
+- [x] **Developer CLI & Live Logs (`app/bloodmist/cli.blood`):** `bloodmist init`, `bloodmist deploy` (zero-`curl` direct HTTP deploy), and `bloodmist logs` backed by a 256-entry `GET /v1/logs` ring buffer
+- [x] **Live hardware microVM probe suite in CI (`.github/workflows/ci.yml`):** Automated execution of all 8 probe suites (`62+` probes incl. `tools/prod_dx_probe.py`) on KVM/HVF CI runners
+
+## Backlog
+
+### 1. Worker Ecosystem & Performance
+- [ ] **WASI Preview 1 & expanded Lua stdlib** (via `petard`) so unmodified Rust/Go/Zig/C/Blood `wasm32-wasi` apps deploy directly
+- [ ] **Dirty-page incremental snapshot restore** (via `petard`) for 5–10× faster Wasm warm restores
+- [ ] **Edge Console UI catch-up (`web/island/console.blood`):** Surface `--workers` pool stats, cron/queue triggers, R2 scrub, and live deploy controls in the browser console
+- [ ] **WebSocket `101 Upgrade` / SSE streaming & Durable Object-style stateful actors**
+
+### 3. Elastic Distributed Operations & Live Demo Deployment
+- [ ] **Elastic cluster rebalancing:** Integrate `b4` whole-node decommissioning/rebalancing and `bloodpact` online shard migration
+- [ ] **Ephemeral cloud-init / Terraform demo blueprint (`deploy/`):** 1-command reproducible distributed cluster on Hetzner Cloud (nested KVM) or bare metal with Peer mTLS 1.3, `tmpfs` nightly reset, and Cloudflare/Tailscale ingress

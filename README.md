@@ -116,14 +116,20 @@ flowchart TB
 # 2a. Run the Direct Blood-to-Blood single binary (zero inter-tier sockets!) on http://127.0.0.1:8080
 ./target/bloodmist --config config/workers.toml --port 8080
 
-# 2b. Enable the opt-in Cloudflare D1 v4 REST compatibility API (+ pre-seeded "demo" SQLite DB)
-./target/bloodmist --config config/workers.toml --port 8080 --d1-compat
+# 2b. Production single-binary mode: multi-core microVM pool + durable KV/R2/SQL + D1 compat
+./target/bloodmist --config config/workers.toml --port 8080 --workers 4 \
+  --kv-data ./data/kv --r2-data ./data/r2 --sql-data ./data/sql --d1-compat
 
-# 2c. Enable native pure-Blood TLS 1.3 (+ optional D1 compat & OpenTelemetry OTLP/HTTP)
+# 2c. Scaffold, live-deploy (zero curl), and inspect worker logs via the built-in CLI
+./target/bloodmist init greeter --kind lua
+./target/bloodmist deploy greeter.lua --name greeter --route /greeter --kv --token "$BLOODMIST_ADMIN_TOKEN"
+./target/bloodmist logs --limit 20
+
+# 2d. Enable native pure-Blood TLS 1.3 (+ optional D1 compat & OpenTelemetry OTLP/HTTP)
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces \
   ./target/bloodmist --config config/workers.toml --port 8443 --tls-cert cert.pem --tls-key key.pem --d1-compat
 
-# 2d. Or run the multi-process distributed topology (optionally with TLS_CERT/TLS_KEY and D1_COMPAT=1)
+# 2e. Or run the multi-process distributed topology (optionally with TLS_CERT/TLS_KEY and D1_COMPAT=1)
 D1_COMPAT=1 ./scripts/up.sh
 ```
 
@@ -170,6 +176,12 @@ python3 tools/d1_compat_probe.py ./target/bloodmist
 
 # End-to-end OpenTelemetry W3C traceparent + OTLP/HTTP JSON export probe (2 probes)
 python3 tools/otel_probe.py ./target/bloodmist
+
+# Dev hot-reload & live deploy, cron/queue triggers & rate limiting, multi-core pool, and durable KV/SHM/CLI DX
+python3 tools/dev_deploy_probe.py ./target/bloodmist
+python3 tools/triggers_ratelimit_probe.py ./target/bloodmist
+python3 tools/multicore_probe.py ./target/bloodmist
+python3 tools/prod_dx_probe.py ./target/bloodmist
 ```
 
 ## Roadmap

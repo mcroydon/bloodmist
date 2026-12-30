@@ -48,6 +48,16 @@ Lock {
       path: "pkg/decimal"
     }
     LockedDep {
+      name: "dispatch"
+      url: "https://github.com/mcroydon/bloodkey.git"
+      version: "0.1.0"
+      commit: "7132930ecbc50fa098620de55a5e065a342dd722"
+      hash: "blake3:2df2700e960823219c718f686d86100630c065346951e1bf0f5d722745f8b334"
+      path: "pkg/dispatch"
+      deps: ["lua", "resp", "store"]
+      caps: [.Clock]
+    }
+    LockedDep {
       name: "engine"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.3.1"
@@ -94,6 +104,15 @@ Lock {
       deps: ["abi"]
     }
     LockedDep {
+      name: "lua"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:8c1d8b5527d7ae50a24c54dacbd2b5ce7ca5c9454cbb27dc1f7c362dc75b4db1"
+      path: "pkg/lua"
+    }
+    LockedDep {
       name: "meta"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.3.1"
@@ -113,6 +132,16 @@ Lock {
       path: "pkg/otel"
       deps: ["decimal", "proto"]
       caps: [.Clock, .Env, .Random]
+    }
+    LockedDep {
+      name: "persist"
+      url: "https://github.com/mcroydon/bloodkey.git"
+      version: "0.4.0"
+      commit: "7132930ecbc50fa098620de55a5e065a342dd722"
+      hash: "blake3:8c99aa2ed191c5c5b9d667e11098a14bea389d48d57179d11d4cb5c6bbc6789a"
+      path: "pkg/persist"
+      deps: ["dispatch", "resp", "store"]
+      caps: [.Clock, .Fs]
     }
     LockedDep {
       name: "petard"
@@ -141,6 +170,14 @@ Lock {
       commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
       hash: "blake3:d904cfe0f67f9bc1a8f015bffc73a55d5bb83372b8da340bfc333f1ffafdbf80"
       path: "pkg/proto"
+    }
+    LockedDep {
+      name: "resp"
+      url: "https://github.com/mcroydon/bloodkey.git"
+      version: "0.1.0"
+      commit: "7132930ecbc50fa098620de55a5e065a342dd722"
+      hash: "blake3:7c77bd799214998f7a434d877acda3f25cd36c7f642f0a0c25d23f30bf8cd49f"
+      path: "pkg/resp"
     }
     LockedDep {
       name: "rowproto"
@@ -198,7 +235,7 @@ Lock {
       name: "store"
       url: "https://github.com/mcroydon/bloodkey.git"
       version: "0.1.0"
-      commit: "f80b8f1229826292a55658bee01df5c3ec8b72af"
+      commit: "7132930ecbc50fa098620de55a5e065a342dd722"
       hash: "blake3:9a33efa5f4d92a214d37acebffc563583fb373b68ba16daba092812812571dbb"
       path: "pkg/store"
       caps: [.Clock]
