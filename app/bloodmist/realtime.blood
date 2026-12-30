@@ -1,0 +1,743 @@
+/// Bloodmist v0.5.10 — Durable Objects, RFC 6455 WebSockets & Server-Sent Events (SSE).
+///
+/// Pure-Blood, zero-`unsafe` real-time streaming & single-writer stateful edge actors:
+/// - Pure-Blood RFC 3174 SHA-1 + Base64 `Sec-WebSocket-Accept` handshake
+/// - Strict RFC 6455 WebSocket framing (enforces client masking bit, payload cap, Ping/Pong/Close)
+/// - Server-Sent Events (`text/event-stream`) for live log tailing (`/v1/logs/stream`) & actor updates (`/do/<class>/<id>/events`)
+/// - Named single-writer Durable Objects (`/do/<class>/<id>`) backed durably by embedded `bloodrow` SQLite 3
+///   with real-time WebSocket + SSE room fan-out over both plaintext HTTP and native TLS 1.3.
+namespace bloodmist
+
+priv const SLOT_MODE_HTTP: u8 = 0u8
+priv const SLOT_MODE_SSE: u8 = 1u8
+priv const SLOT_MODE_WS: u8 = 2u8
+
+priv const MAX_WS_PAYLOAD: u64 = 262_144u64
+priv const WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+priv const DO_DB_NAME: str = "bloodmist_do"
+
+// ---------------------------------------------------------------------------
+// Pure-Blood RFC 3174 SHA-1 (for RFC 6455 Sec-WebSocket-Accept)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn rotl32(v: u32, n: u32) -> u32 {
+    (v << n) | (v >> (32u32 - n))
+}
+
+@overflow(wrap)
+priv fn sha1_digest(data: [u8]) -> [u8; 20] {
+    let h0: u32 = 0x67452301u32
+    let h1: u32 = 0xEFCDAB89u32
+    let h2: u32 = 0x98BADCFEu32
+    let h3: u32 = 0x10325476u32
+    let h4: u32 = 0xC3D2E1F0u32
+
+    let bit_len = data.len() * 8u64
+    let pad_len = data.len() + 1u64
+    let rem = pad_len % 64u64
+    let extra = if rem <= 56u64 { 56u64 - rem } else { 120u64 - rem }
+    let total = pad_len + extra + 8u64
+    let buf: Vec<u8> = Vec.with_capacity(total)
+    for i in 0u64..data.len() { buf.push(data[i]) }
+    buf.push(0x80u8)
+    for _ in 0u64..extra { buf.push(0u8) }
+    for b in 0u64..8u64 {
+        let shift = (7u64 - b) * 8u64
+        buf.push(((bit_len >> shift) & 0xffu64).to_u8())
+    }
+
+    let w: [u32; 80] = [0u32; 80]
+    let off = 0u64
+    while off < buf.len() {
+        for i in 0u64..16u64 {
+            let p = off + i * 4u64
+            w[i] = (buf[p].to_u32() << 24u32) | (buf[p + 1u64].to_u32() << 16u32) | (buf[p + 2u64].to_u32() << 8u32) | buf[p + 3u64].to_u32()
+        }
+        for i in 16u64..80u64 {
+            w[i] = rotl32(w[i - 3u64] ^ w[i - 8u64] ^ w[i - 14u64] ^ w[i - 16u64], 1u32)
+        }
+        let a = h0
+        let b = h1
+        let c = h2
+        let d = h3
+        let e = h4
+        for i in 0u64..80u64 {
+            let (f, k) = if i < 20u64 {
+                ((b & c) | ((~b) & d), 0x5A827999u32)
+            } else if i < 40u64 {
+                (b ^ c ^ d, 0x6ED9EBA1u32)
+            } else if i < 60u64 {
+                ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32)
+            } else {
+                (b ^ c ^ d, 0xCA62C1D6u32)
+            }
+            let tmp = rotl32(a, 5u32) + f + e + k + w[i]
+            e = d
+            d = c
+            c = rotl32(b, 30u32)
+            b = a
+            a = tmp
+        }
+        h0 = h0 + a
+        h1 = h1 + b
+        h2 = h2 + c
+        h3 = h3 + d
+        h4 = h4 + e
+        off = off + 64u64
+    }
+
+    let out: [u8; 20] = [0u8; 20]
+    let hs: [u32; 5] = [h0, h1, h2, h3, h4]
+    for i in 0u64..5u64 {
+        let v = hs[i]
+        out[i * 4u64] = ((v >> 24u32) & 0xffu32).to_u8()
+        out[i * 4u64 + 1u64] = ((v >> 16u32) & 0xffu32).to_u8()
+        out[i * 4u64 + 2u64] = ((v >> 8u32) & 0xffu32).to_u8()
+        out[i * 4u64 + 3u64] = (v & 0xffu32).to_u8()
+    }
+    out
+}
+
+priv fn ws_accept_key(client_key: str) -> str {
+    let combined = "${client_key.trim()}${WS_GUID}"
+    let dig = sha1_digest(std.bytes.of_str(combined))
+    rowproto.base64_encode(dig)
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Blood RFC 6455 WebSocket Frame Codec
+// ---------------------------------------------------------------------------
+
+priv struct WsFrame {
+    fin: bool
+    opcode: u8
+    payload: Vec<u8>
+    consumed: u64
+}
+
+priv enum WsDecodeResult {
+    NeedMore
+    Frame(WsFrame)
+    ProtocolError
+}
+
+priv fn ws_try_decode_frame(buf: [u8]) -> WsDecodeResult {
+    if buf.len() < 2u64 { return .NeedMore }
+    let b0 = buf[0u64]
+    let b1 = buf[1u64]
+    let fin = (b0 & 0x80u8) != 0u8
+    let rsv = b0 & 0x70u8
+    if rsv != 0u8 { return .ProtocolError }
+    let opcode = b0 & 0x0fu8
+    let masked = (b1 & 0x80u8) != 0u8
+    // RFC 6455 Section 5.1: ALL frames from client to server MUST be masked.
+    if !masked { return .ProtocolError }
+
+    let len7 = (b1 & 0x7fu8).to_u64()
+    let off = 2u64
+    let plen = if len7 < 126u64 {
+        len7
+    } else if len7 == 126u64 {
+        if buf.len() < 4u64 { return .NeedMore }
+        off = 4u64
+        (buf[2u64].to_u64() << 8u64) | buf[3u64].to_u64()
+    } else {
+        if buf.len() < 10u64 { return .NeedMore }
+        if (buf[2u64] & 0x80u8) != 0u8 { return .ProtocolError }
+        off = 10u64
+        (buf[2u64].to_u64() << 56u64) |
+        (buf[3u64].to_u64() << 48u64) |
+        (buf[4u64].to_u64() << 40u64) |
+        (buf[5u64].to_u64() << 32u64) |
+        (buf[6u64].to_u64() << 24u64) |
+        (buf[7u64].to_u64() << 16u64) |
+        (buf[8u64].to_u64() << 8u64) |
+        buf[9u64].to_u64()
+    }
+    if plen > MAX_WS_PAYLOAD { return .ProtocolError }
+    if buf.len() < off + 4u64 + plen { return .NeedMore }
+
+    let m0 = buf[off]
+    let m1 = buf[off + 1u64]
+    let m2 = buf[off + 2u64]
+    let m3 = buf[off + 3u64]
+    let mask_arr: [u8; 4] = [m0, m1, m2, m3]
+    let pstart = off + 4u64
+    let payload: Vec<u8> = Vec.with_capacity(plen)
+    for i in 0u64..plen {
+        payload.push(buf[pstart + i] ^ mask_arr[i & 3u64])
+    }
+    .Frame(WsFrame { fin, opcode, payload, consumed: pstart + plen })
+}
+
+priv fn ws_encode_frame(opcode: u8, payload: [u8]) -> Vec<u8> {
+    let plen = payload.len()
+    let hdr_len = if plen < 126u64 { 2u64 } else if plen <= 65535u64 { 4u64 } else { 10u64 }
+    let out: Vec<u8> = Vec.with_capacity(hdr_len + plen)
+    out.push(0x80u8 | (opcode & 0x0fu8))
+    if plen < 126u64 {
+        out.push(plen.to_u8())
+    } else if plen <= 65535u64 {
+        out.push(126u8)
+        out.push(((plen >> 8u64) & 0xffu64).to_u8())
+        out.push((plen & 0xffu64).to_u8())
+    } else {
+        out.push(127u8)
+        for b in 0u64..8u64 {
+            let sh = (7u64 - b) * 8u64
+            out.push(((plen >> sh) & 0xffu64).to_u8())
+        }
+    }
+    for i in 0u64..plen { out.push(payload[i]) }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Transport-Agnostic Raw Write Helper (Plaintext HTTP & Native TLS 1.3)
+// ---------------------------------------------------------------------------
+
+priv fn send_raw_stream_bytes(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    data: [u8]
+) -> bool needs { std.sys.Net, std.sys.Clock } {
+    if !slot.alive || slot.raw_fd < 0i32 { return false }
+    if !slot.is_tls {
+        let empty: [u8; 0] = []
+        return send_vectored_bounded(slot.raw_fd, data, empty)
+    }
+    if !tls_seal_plain(mut tls_rt, idx, data, mut slot.wire_tx) { return false }
+    flush_wire_tx(mut slot)
+}
+
+// ---------------------------------------------------------------------------
+// Durable Objects Runtime & Realtime Broadcast Hub
+// ---------------------------------------------------------------------------
+
+priv struct DoActor {
+    actor_key: str
+    seq: u64
+    count: i64
+    state_json: str
+    updated_ms: u64
+}
+
+priv struct RoomOutEvent {
+    room: str
+    event_name: str
+    json_payload: str
+}
+
+priv struct RealtimeHub {
+    db_ready: bool
+    actors: Vec<DoActor>
+    outbox: Vec<RoomOutEvent>
+    ws_connections_active: u64
+    ws_connections_total: u64
+    ws_messages_in_total: u64
+    ws_messages_out_total: u64
+    sse_connections_active: u64
+    sse_connections_total: u64
+    sse_events_sent_total: u64
+    do_ops_total: u64
+    do_broadcasts_total: u64
+}
+
+priv fn realtime_hub_new() -> RealtimeHub {
+    RealtimeHub {
+        db_ready: false
+        actors: []
+        outbox: []
+        ws_connections_active: 0u64
+        ws_connections_total: 0u64
+        ws_messages_in_total: 0u64
+        ws_messages_out_total: 0u64
+        sse_connections_active: 0u64
+        sse_connections_total: 0u64
+        sse_events_sent_total: 0u64
+        do_ops_total: 0u64
+        do_broadcasts_total: 0u64
+    }
+}
+
+priv fn is_valid_do_ident(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.is_empty() || b.len() > 64u64 { return false }
+    for i in 0u64..b.len() {
+        let c = b[i]
+        let ok = (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 45u8 || c == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv struct DoRoute {
+    cls: str
+    id: str
+    act: str
+}
+
+priv fn parse_do_route(req_path: str) -> Option<DoRoute> {
+    // Matches `/do/<class>/<id>` or `/do/<class>/<id>/<action>`
+    if !req_path.starts_with("/do/") { return .None }
+    let pb = std.bytes.of_str(req_path)
+    let rest = std.text.from_utf8_lossy(pb[4u64..pb.len()])
+    let segs = rest.split("/")
+    if segs.len() < 2u64 || segs.len() > 3u64 { return .None }
+    let cls = segs[0u64]
+    let id = segs[1u64]
+    if !is_valid_do_ident(cls) || !is_valid_do_ident(id) { return .None }
+    let act = if segs.len() == 3u64 { segs[2u64].clone() } else { "" }
+    .Some(DoRoute { cls: cls.clone(), id: id.clone(), act })
+}
+
+priv fn do_ensure_db(mut hub: RealtimeHub, mut sql_store: rowstore.RowStore) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    if hub.db_ready { return }
+    let _ = try { let _ = sql_store.create_db(DO_DB_NAME)?; true } catch {
+        rowstore.Error.DbAlreadyExists => true
+        rowstore.Error.InvalidDbName | rowstore.Error.InvalidSnapshotId | rowstore.Error.DbNotFound | rowstore.Error.BlockedSql | rowstore.Error.ReadOnlyReplica | rowstore.Error.SqlError | rowstore.Error.BookmarkNotReached | rowstore.Error.ReplicationConflict | rowstore.Error.SnapshotNotFound | rowstore.Error.QuotaExceeded | rowstore.Error.QueryTimeout | rowstore.Error.IoError => false
+    }
+    let _ = try {
+        let _ = sql_store.query(DO_DB_NAME, rowproto.QueryRequest {
+            sql: "CREATE TABLE IF NOT EXISTS do_state (actor TEXT PRIMARY KEY, seq INTEGER NOT NULL, count INTEGER NOT NULL, state_json TEXT NOT NULL, updated_ms INTEGER NOT NULL)"
+            params: []
+            bookmark: ""
+        })?
+        let _ = sql_store.query(DO_DB_NAME, rowproto.QueryRequest {
+            sql: "CREATE TABLE IF NOT EXISTS do_events (id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, ts_ms INTEGER NOT NULL)"
+            params: []
+            bookmark: ""
+        })?
+        true
+    } catch {
+        rowstore.Error.InvalidDbName | rowstore.Error.InvalidSnapshotId | rowstore.Error.DbAlreadyExists | rowstore.Error.DbNotFound | rowstore.Error.BlockedSql | rowstore.Error.ReadOnlyReplica | rowstore.Error.SqlError | rowstore.Error.BookmarkNotReached | rowstore.Error.ReplicationConflict | rowstore.Error.SnapshotNotFound | rowstore.Error.QuotaExceeded | rowstore.Error.QueryTimeout | rowstore.Error.IoError => false
+    }
+    hub.db_ready = true
+}
+
+priv fn do_find_or_load_actor(
+    mut hub: RealtimeHub
+    mut sql_store: rowstore.RowStore
+    actor_key: str
+    now_ms: u64
+) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    for i in 0u64..hub.actors.len() {
+        if hub.actors[i].actor_key == actor_key { return i }
+    }
+    do_ensure_db(mut hub, mut sql_store)
+    let loaded_opt: Option<DoActor> = try {
+        let res = sql_store.query(DO_DB_NAME, rowproto.QueryRequest {
+            sql: "SELECT seq, count, state_json, updated_ms FROM do_state WHERE actor = ?"
+            params: [.Text(actor_key.clone())]
+            bookmark: ""
+        })?
+        if !res.rows.is_empty() && res.rows[0u64].len() >= 4u64 {
+            let seq_v = match res.rows[0u64][0u64] { .Int(n) => if n > 0i64 { n.to_u64() } else { 0u64 }, _ => 0u64 }
+            let cnt_v = match res.rows[0u64][1u64] { .Int(n) => n, _ => 0i64 }
+            let st_v = match res.rows[0u64][2u64] { .Text(s) => s.clone(), _ => "{}" }
+            let ts_v = match res.rows[0u64][3u64] { .Int(n) => if n > 0i64 { n.to_u64() } else { now_ms }, _ => now_ms }
+            .Some(DoActor { actor_key: actor_key.clone(), seq: seq_v, count: cnt_v, state_json: st_v, updated_ms: ts_v })
+        } else {
+            .None
+        }
+    } catch {
+        rowstore.Error.InvalidDbName | rowstore.Error.InvalidSnapshotId | rowstore.Error.DbAlreadyExists | rowstore.Error.DbNotFound | rowstore.Error.BlockedSql | rowstore.Error.ReadOnlyReplica | rowstore.Error.SqlError | rowstore.Error.BookmarkNotReached | rowstore.Error.ReplicationConflict | rowstore.Error.SnapshotNotFound | rowstore.Error.QuotaExceeded | rowstore.Error.QueryTimeout | rowstore.Error.IoError => .None
+    }
+    let actor = match loaded_opt {
+        .Some(a) => a
+        .None => DoActor { actor_key: actor_key.clone(), seq: 0u64, count: 0i64, state_json: "{}", updated_ms: now_ms }
+    }
+    let idx = hub.actors.len()
+    hub.actors.push(actor)
+    idx
+}
+
+priv fn do_persist_actor(
+    mut hub: RealtimeHub
+    mut sql_store: rowstore.RowStore
+    actor_idx: u64
+    ev_kind: str
+    ev_payload: str
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    do_ensure_db(mut hub, mut sql_store)
+    let a = hub.actors[actor_idx]
+    let _ = try {
+        let _ = sql_store.query(DO_DB_NAME, rowproto.QueryRequest {
+            sql: "INSERT OR REPLACE INTO do_state (actor, seq, count, state_json, updated_ms) VALUES (?, ?, ?, ?, ?)"
+            params: [.Text(a.actor_key.clone()), .Int(a.seq.to_i64()), .Int(a.count), .Text(a.state_json.clone()), .Int(a.updated_ms.to_i64())]
+            bookmark: ""
+        })?
+        if !ev_kind.is_empty() {
+            let _ = sql_store.query(DO_DB_NAME, rowproto.QueryRequest {
+                sql: "INSERT INTO do_events (actor, kind, payload, ts_ms) VALUES (?, ?, ?, ?)"
+                params: [.Text(a.actor_key.clone()), .Text(ev_kind.clone()), .Text(ev_payload.clone()), .Int(a.updated_ms.to_i64())]
+                bookmark: ""
+            })?
+        }
+        true
+    } catch {
+        rowstore.Error.InvalidDbName | rowstore.Error.InvalidSnapshotId | rowstore.Error.DbAlreadyExists | rowstore.Error.DbNotFound | rowstore.Error.BlockedSql | rowstore.Error.ReadOnlyReplica | rowstore.Error.SqlError | rowstore.Error.BookmarkNotReached | rowstore.Error.ReplicationConflict | rowstore.Error.SnapshotNotFound | rowstore.Error.QuotaExceeded | rowstore.Error.QueryTimeout | rowstore.Error.IoError => false
+    }
+}
+
+priv fn do_actor_json(a: DoActor, event_type: str, extra_msg: str) -> str {
+    let msg_field = if extra_msg.is_empty() { "" } else { ",\"message\":\"${rowproto.json_escape(extra_msg)}\"" }
+    "{\"ok\":true,\"actor\":\"${rowproto.json_escape(a.actor_key)}\",\"event\":\"${event_type}\",\"seq\":${a.seq},\"count\":${a.count},\"state\":${a.state_json},\"updated_ms\":${a.updated_ms}${msg_field}}"
+}
+
+priv fn parse_json_i64_field(body: [u8], field: str, fallback: i64) -> i64 {
+    let s = std.text.from_utf8_lossy(body)
+    let needle = "\"${field}\""
+    let nb = std.bytes.of_str(needle)
+    let sb = std.bytes.of_str(s)
+    if sb.len() < nb.len() + 2u64 { return fallback }
+    for i in 0u64..(sb.len() - nb.len()) {
+        let matched = for j in 0u64..nb.len() {
+            if sb[i + j] != nb[j] { break false }
+        } else { true }
+        if !matched { continue }
+        let p = i + nb.len()
+        while p < sb.len() && (sb[p] == 32u8 || sb[p] == 9u8 || sb[p] == 58u8) { p = p + 1u64 }
+        if p >= sb.len() { return fallback }
+        let start = p
+        if sb[p] == 45u8 { p = p + 1u64 }
+        while p < sb.len() && sb[p] >= 48u8 && sb[p] <= 57u8 { p = p + 1u64 }
+        if p == start || (p == start + 1u64 && sb[start] == 45u8) { return fallback }
+        let num_s = std.text.from_utf8_lossy(sb[start..p])
+        return try { std.num.parse_i64(num_s)? } catch { std.Malformed { .. } => fallback, std.Overflow { .. } => fallback }
+    }
+    fallback
+}
+
+priv fn handle_do_http(
+    mut hub: RealtimeHub
+    mut sql_store: rowstore.RowStore
+    route: DoRoute
+    method: str
+    body: [u8]
+    now_ms: u64
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    let actor_key = "${route.cls}/${route.id}"
+    let act = route.act
+    let idx = do_find_or_load_actor(mut hub, mut sql_store, actor_key, now_ms)
+    hub.do_ops_total = hub.do_ops_total + 1u64
+
+    if method == "GET" && act.is_empty() {
+        let j = "${do_actor_json(hub.actors[idx], "state", "")}\n"
+        return json_resp(200u32, "200 OK", j)
+    }
+
+    if (method == "POST" && act == "inc") || (method == "POST" && act.is_empty() && (parse_json_str_field(body, "op") ?? "") == "inc") {
+        let delta = parse_json_i64_field(body, "delta", 1i64)
+        hub.actors[idx].seq = hub.actors[idx].seq + 1u64
+        hub.actors[idx].count = hub.actors[idx].count + delta
+        hub.actors[idx].updated_ms = now_ms
+        do_persist_actor(mut hub, mut sql_store, idx, "inc", "${delta}")
+        let payload = do_actor_json(hub.actors[idx], "inc", "")
+        hub.outbox.push(RoomOutEvent { room: actor_key.clone(), event_name: "update", json_payload: payload.clone() })
+        hub.do_broadcasts_total = hub.do_broadcasts_total + 1u64
+        return json_resp(200u32, "200 OK", "${payload}\n")
+    }
+
+    if (method == "PUT" && (act == "state" || act.is_empty())) || (method == "POST" && act == "state") {
+        let trimmed = std.text.from_utf8_lossy(body).trim()
+        let next_state = if trimmed.is_empty() { "{}" } else if trimmed.starts_with("{") || trimmed.starts_with("[") { trimmed } else { "\"${rowproto.json_escape(trimmed)}\"" }
+        hub.actors[idx].seq = hub.actors[idx].seq + 1u64
+        hub.actors[idx].state_json = next_state
+        hub.actors[idx].updated_ms = now_ms
+        do_persist_actor(mut hub, mut sql_store, idx, "state", hub.actors[idx].state_json)
+        let payload = do_actor_json(hub.actors[idx], "state", "")
+        hub.outbox.push(RoomOutEvent { room: actor_key.clone(), event_name: "state", json_payload: payload.clone() })
+        hub.do_broadcasts_total = hub.do_broadcasts_total + 1u64
+        return json_resp(200u32, "200 OK", "${payload}\n")
+    }
+
+    if method == "POST" && (act == "broadcast" || act.is_empty()) {
+        let raw_msg = match parse_json_str_field(body, "message") {
+            .Some(m) => m
+            .None => match parse_json_str_field(body, "text") {
+                .Some(t) => t
+                .None => std.text.from_utf8_lossy(body).trim()
+            }
+        }
+        hub.actors[idx].seq = hub.actors[idx].seq + 1u64
+        hub.actors[idx].updated_ms = now_ms
+        do_persist_actor(mut hub, mut sql_store, idx, "broadcast", raw_msg)
+        let payload = do_actor_json(hub.actors[idx], "broadcast", raw_msg)
+        hub.outbox.push(RoomOutEvent { room: actor_key.clone(), event_name: "message", json_payload: payload.clone() })
+        hub.do_broadcasts_total = hub.do_broadcasts_total + 1u64
+        return json_resp(200u32, "200 OK", "${payload}\n")
+    }
+
+    if method == "DELETE" && act.is_empty() {
+        hub.actors[idx].seq = hub.actors[idx].seq + 1u64
+        hub.actors[idx].count = 0i64
+        hub.actors[idx].state_json = "{}"
+        hub.actors[idx].updated_ms = now_ms
+        do_ensure_db(mut hub, mut sql_store)
+        let _ = try {
+            let _ = sql_store.query(DO_DB_NAME, rowproto.QueryRequest {
+                sql: "DELETE FROM do_state WHERE actor = ?"
+                params: [.Text(actor_key.clone())]
+                bookmark: ""
+            })?
+            true
+        } catch {
+            rowstore.Error.InvalidDbName | rowstore.Error.InvalidSnapshotId | rowstore.Error.DbAlreadyExists | rowstore.Error.DbNotFound | rowstore.Error.BlockedSql | rowstore.Error.ReadOnlyReplica | rowstore.Error.SqlError | rowstore.Error.BookmarkNotReached | rowstore.Error.ReplicationConflict | rowstore.Error.SnapshotNotFound | rowstore.Error.QuotaExceeded | rowstore.Error.QueryTimeout | rowstore.Error.IoError => false
+        }
+        let payload = do_actor_json(hub.actors[idx], "deleted", "")
+        hub.outbox.push(RoomOutEvent { room: actor_key.clone(), event_name: "deleted", json_payload: payload.clone() })
+        hub.do_broadcasts_total = hub.do_broadcasts_total + 1u64
+        return json_resp(200u32, "200 OK", "${payload}\n")
+    }
+
+    json_resp(405u32, "405 Method Not Allowed", "{\"ok\":false,\"error\":\"method_not_allowed\"}\n")
+}
+
+priv fn header_value_from_block(headers_block: str, target_lower: str) -> Option<str> {
+    let lines = headers_block.split("\n")
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { continue }
+        let lb = std.bytes.of_str(line)
+        let colon: Option<u64> = for k in 0u64..lb.len() {
+            if lb[k] == 58u8 { break .Some(k) }
+        } else { .None }
+        if colon is .Some(ci) {
+            if ascii_eq_ignore_case(lb[0u64..ci], target_lower) {
+                return .Some(std.text.from_utf8_lossy(lb[(ci + 1u64)..lb.len()]).trim())
+            }
+        }
+    }
+    .None
+}
+
+/// Upgrades an HTTP connection to a live Server-Sent Events stream (`text/event-stream`).
+priv fn upgrade_slot_to_sse(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    mut hub: RealtimeHub
+    topic: str
+    initial_event: str
+    initial_data: str
+    last_seq: u64
+) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\nX-Bloodmist-Mode: direct\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
+    if !send_raw_stream_bytes(mut slot, mut tls_rt, idx, std.bytes.of_str(head)) { return false }
+    if !initial_data.is_empty() {
+        let ev = "event: ${initial_event}\ndata: ${initial_data}\n\n"
+        if !send_raw_stream_bytes(mut slot, mut tls_rt, idx, std.bytes.of_str(ev)) { return false }
+        hub.sse_events_sent_total = hub.sse_events_sent_total + 1u64
+    }
+    slot.mode = SLOT_MODE_SSE
+    slot.stream_topic = topic.clone()
+    slot.sse_last_seq = last_seq
+    hub.sse_connections_active = hub.sse_connections_active + 1u64
+    hub.sse_connections_total = hub.sse_connections_total + 1u64
+    true
+}
+
+/// Upgrades an HTTP connection to an RFC 6455 WebSocket (`101 Switching Protocols`).
+priv fn upgrade_slot_to_ws(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    mut hub: RealtimeHub
+    headers_block: str
+    room: str
+    initial_text: str
+) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let .Some(ws_key) = header_value_from_block(headers_block, "sec-websocket-key") else {
+        send_simple_err(mut slot, mut tls_rt, idx, "400 Bad Request", "{\"ok\":false,\"error\":\"missing_sec_websocket_key\"}\n")
+        return false
+    }
+    if ws_key.is_empty() {
+        send_simple_err(mut slot, mut tls_rt, idx, "400 Bad Request", "{\"ok\":false,\"error\":\"empty_sec_websocket_key\"}\n")
+        return false
+    }
+    let accept = ws_accept_key(ws_key)
+    let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
+    if !send_raw_stream_bytes(mut slot, mut tls_rt, idx, std.bytes.of_str(head)) { return false }
+    slot.mode = SLOT_MODE_WS
+    slot.do_room = room.clone()
+    hub.ws_connections_active = hub.ws_connections_active + 1u64
+    hub.ws_connections_total = hub.ws_connections_total + 1u64
+    if !initial_text.is_empty() {
+        let fr = ws_encode_frame(0x1u8, std.bytes.of_str(initial_text))
+        if !send_raw_stream_bytes(mut slot, mut tls_rt, idx, fr) { return false }
+        hub.ws_messages_out_total = hub.ws_messages_out_total + 1u64
+    }
+    true
+}
+
+/// Decrements active WS/SSE counters when a real-time slot closes.
+priv fn realtime_on_slot_close(mut hub: RealtimeHub, slot: ClientSlot) {
+    if slot.mode == SLOT_MODE_WS && hub.ws_connections_active > 0u64 {
+        hub.ws_connections_active = hub.ws_connections_active - 1u64
+    } else if slot.mode == SLOT_MODE_SSE && hub.sse_connections_active > 0u64 {
+        hub.sse_connections_active = hub.sse_connections_active - 1u64
+    }
+}
+
+/// Pumps complete RFC 6455 WebSocket frames buffered in `slot.rx`.
+/// Returns `true` to keep connection open, `false` to close.
+priv fn realtime_pump_ws(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    mut hub: RealtimeHub
+    mut sql_store: rowstore.RowStore
+    now_ms: u64
+) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+    while !slot.rx.is_empty() {
+        match ws_try_decode_frame(slot.rx.view_of()) {
+            .NeedMore => return true
+            .ProtocolError => {
+                let close_fr = ws_encode_frame(0x8u8, [0x03u8, 0xeau8]) // 1002 Protocol Error
+                let _ = send_raw_stream_bytes(mut slot, mut tls_rt, idx, close_fr)
+                return false
+            }
+            .Frame(fr) => {
+                slot.rx.consume(fr.consumed)
+                slot.last_active_ms = now_ms
+                if fr.opcode == 0x8u8 {
+                    let close_fr = ws_encode_frame(0x8u8, [])
+                    let _ = send_raw_stream_bytes(mut slot, mut tls_rt, idx, close_fr)
+                    return false
+                } else if fr.opcode == 0x9u8 {
+                    let pong = ws_encode_frame(0xau8, fr.payload)
+                    if !send_raw_stream_bytes(mut slot, mut tls_rt, idx, pong) { return false }
+                } else if fr.opcode == 0xau8 {
+                    // Pong received
+                } else if fr.opcode == 0x1u8 || fr.opcode == 0x2u8 {
+                    hub.ws_messages_in_total = hub.ws_messages_in_total + 1u64
+                    if slot.do_room == "echo" {
+                        let echo_fr = ws_encode_frame(fr.opcode, fr.payload)
+                        if !send_raw_stream_bytes(mut slot, mut tls_rt, idx, echo_fr) { return false }
+                        hub.ws_messages_out_total = hub.ws_messages_out_total + 1u64
+                    } else if !slot.do_room.is_empty() {
+                        let text = std.text.from_utf8_lossy(fr.payload)
+                        let aidx = do_find_or_load_actor(mut hub, mut sql_store, slot.do_room, now_ms)
+                        hub.do_ops_total = hub.do_ops_total + 1u64
+                        let op = parse_json_str_field(fr.payload, "op") ?? ""
+                        if op == "inc" {
+                            let delta = parse_json_i64_field(fr.payload, "delta", 1i64)
+                            hub.actors[aidx].seq = hub.actors[aidx].seq + 1u64
+                            hub.actors[aidx].count = hub.actors[aidx].count + delta
+                            hub.actors[aidx].updated_ms = now_ms
+                            do_persist_actor(mut hub, mut sql_store, aidx, "inc", "${delta}")
+                            let payload = do_actor_json(hub.actors[aidx], "inc", "")
+                            hub.outbox.push(RoomOutEvent { room: slot.do_room.clone(), event_name: "update", json_payload: payload })
+                        } else {
+                            let msg_txt = match parse_json_str_field(fr.payload, "message") {
+                                .Some(m) => m
+                                .None => text
+                            }
+                            hub.actors[aidx].seq = hub.actors[aidx].seq + 1u64
+                            hub.actors[aidx].updated_ms = now_ms
+                            do_persist_actor(mut hub, mut sql_store, aidx, "ws_message", msg_txt)
+                            let payload = do_actor_json(hub.actors[aidx], "ws_message", msg_txt)
+                            hub.outbox.push(RoomOutEvent { room: slot.do_room.clone(), event_name: "message", json_payload: payload })
+                        }
+                        hub.do_broadcasts_total = hub.do_broadcasts_total + 1u64
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Flushes queued Durable Object broadcasts and new LogRing entries to all subscribed WebSocket & SSE slots.
+priv fn realtime_flush_outbox(
+    mut hub: RealtimeHub
+    mut slots: Vec<ClientSlot>
+    mut tls_rt: TlsRuntime
+    mut poll: std.sys.Poller
+    log_ring: LogRing
+    now_ms: u64
+) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    // 1. Fan out queued Durable Object room events to all WS & SSE subscribers in each room.
+    if !hub.outbox.is_empty() {
+        let events = std.mem.take(mut hub.outbox)
+        for ei in 0u64..events.len() {
+            let ev = events[ei]
+            let ws_bytes = ws_encode_frame(0x1u8, std.bytes.of_str(ev.json_payload))
+            let sse_str = "event: ${ev.event_name}\ndata: ${ev.json_payload}\n\n"
+            let sse_bytes = std.bytes.of_str(sse_str)
+            let sse_topic = "do:${ev.room}"
+            for si in 0u64..MAX_CLIENTS {
+                if !slots[si].alive { continue }
+                if slots[si].mode == SLOT_MODE_WS && slots[si].do_room == ev.room {
+                    if send_raw_stream_bytes(mut slots[si], mut tls_rt, si, ws_bytes) {
+                        hub.ws_messages_out_total = hub.ws_messages_out_total + 1u64
+                        slots[si].last_active_ms = now_ms
+                    } else {
+                        realtime_on_slot_close(mut hub, slots[si])
+                        close_slot(mut slots, mut tls_rt, mut poll, si)
+                    }
+                } else if slots[si].mode == SLOT_MODE_SSE && slots[si].stream_topic == sse_topic {
+                    if send_raw_stream_bytes(mut slots[si], mut tls_rt, si, sse_bytes) {
+                        hub.sse_events_sent_total = hub.sse_events_sent_total + 1u64
+                        slots[si].last_active_ms = now_ms
+                    } else {
+                        realtime_on_slot_close(mut hub, slots[si])
+                        close_slot(mut slots, mut tls_rt, mut poll, si)
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Push any newly recorded LogRing entries to `/v1/logs/stream` SSE subscribers!
+    if hub.sse_connections_active > 0u64 && !log_ring.entries.is_empty() {
+        for si in 0u64..MAX_CLIENTS {
+            if !slots[si].alive || slots[si].mode != SLOT_MODE_SSE || slots[si].stream_topic != "logs" { continue }
+            let last_s = slots[si].sse_last_seq
+            let failed = for li in 0u64..log_ring.entries.len() {
+                let e = log_ring.entries[li]
+                if e.seq > last_s {
+                    let line = "id: ${e.seq}\nevent: log\ndata: {\"seq\":${e.seq},\"ts_ms\":${e.ts_ms},\"method\":\"${rowproto.json_escape(e.method)}\",\"path\":\"${rowproto.json_escape(e.path)}\",\"status\":${e.status},\"worker\":\"${rowproto.json_escape(e.worker)}\",\"duration_us\":${e.duration_us},\"detail\":\"${rowproto.json_escape(e.detail)}\"}\n\n"
+                    if send_raw_stream_bytes(mut slots[si], mut tls_rt, si, std.bytes.of_str(line)) {
+                        slots[si].sse_last_seq = e.seq
+                        slots[si].last_active_ms = now_ms
+                        hub.sse_events_sent_total = hub.sse_events_sent_total + 1u64
+                    } else {
+                        break true
+                    }
+                }
+            } else {
+                false
+            }
+            if failed {
+                realtime_on_slot_close(mut hub, slots[si])
+                close_slot(mut slots, mut tls_rt, mut poll, si)
+            }
+        }
+    }
+}
+
+test "realtime: RFC 6455 Sec-WebSocket-Accept matches section 1.3 vector" {
+    assert ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "realtime: RFC 6455 masked client frame decode and server frame encode" {
+    // Client-masked "Hello" frame with mask 0x37 0xfa 0x21 0x3d (RFC 6455 Section 5.7)
+    let wire: Vec<u8> = [0x81u8, 0x85u8, 0x37u8, 0xfau8, 0x21u8, 0x3du8, 0x7fu8, 0x9fu8, 0x4du8, 0x51u8, 0x58u8]
+    match ws_try_decode_frame(wire) {
+        .Frame(fr) => {
+            assert fr.fin && fr.opcode == 0x1u8 && fr.consumed == 11u64
+            assert std.text.from_utf8_lossy(fr.payload) == "Hello"
+        }
+        _ => assert false
+    }
+    // Unmasked client frame MUST be rejected with ProtocolError
+    let bad: Vec<u8> = [0x81u8, 0x05u8, 72u8, 101u8, 108u8, 108u8, 111u8]
+    assert ws_try_decode_frame(bad) is .ProtocolError
+    // Server frame encoding
+    let enc = ws_encode_frame(0x1u8, std.bytes.of_str("Hello"))
+    assert enc.len() == 7u64 && enc[0u64] == 0x81u8 && enc[1u64] == 0x05u8
+}

@@ -104,3 +104,4 @@ jobs:
           python3 tools/multicore_probe.py ./target/bloodmist
           python3 tools/prod_dx_probe.py ./target/bloodmist
           python3 tools/wasi_dirty_probe.py ./target/bloodmist
+          python3 tools/realtime_do_probe.py ./target/bloodmist

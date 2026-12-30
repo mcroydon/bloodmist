@@ -43,7 +43,13 @@
 - [x] **14-process Peer mTLS 1.3 cluster & Hetzner cloud-init blueprint (`deploy/`):** Added `deploy/gen-mtls-certs.sh`, `deploy/cluster-up.sh` (with `--smoke` verification across `3× bloodpact v0.3.1` + `6× b4 v0.3.2 4+2 RS` + `b4 gw` + `2× bloodrow v0.3.3` + `bloodkey` + `petard v0.3.9` + `bloodbal`), `deploy/cloud-init-hetzner.yml` (bounded `tmpfs` + nightly `systemd` reset + Cloudflare/Tailscale ingress), and `deploy/README.md`
 - [x] **Elastic distributed storage & OLTP statement caching (`b4 v0.3.2`, `bloodpact v0.3.1`, `bloodrow v0.3.3`):** Pinned `b4` online node add/decommission/rebalance (`rebalance_runs_total`/`rebalance_shards_moved` in `/v1/r2/stats`), `bloodpact` online whole-shard migration & Peer mTLS 1.3 dial-deadlock fix, and `bloodrow` per-handle `bsqlite.Statement` LRU cache (`stmt_cache_hits`/`stmt_cache_misses` in `/v1/sql/stats`)
 
+## v0.5.10 — Durable Objects, RFC 6455 WebSockets & Server-Sent Events (SSE) ✅ (Current: v0.5.10)
+- [x] **Pure-Blood RFC 6455 WebSockets (`app/bloodmist/realtime.blood`):** Zero-`unsafe` RFC 3174 SHA-1 + `Sec-WebSocket-Accept` handshake, strict client-mask enforcement, payload DoS caps, Ping/Pong/Close, and `/ws/echo` + `/do/<class>/<id>/ws` over both HTTP and native TLS 1.3 (`wss://`)
+- [x] **Server-Sent Events (`text/event-stream`):** Live log tailing (`GET /v1/logs/stream?since=N`) and per-actor Durable Object subscriptions (`GET /do/<class>/<id>/events`)
+- [x] **Named single-writer Durable Objects (`/do/<class>/<id>`):** Co-located persistent `bloodrow` SQLite 3 actor state (`do_state` + `do_events`), atomic `/inc`, `/state`, `/broadcast`, `DELETE`, real-time WebSocket + SSE room fan-out, `/v1/do/stats` + Prometheus `/metrics`, Edge Console controls, and `tools/realtime_do_probe.py`
+
 ## Backlog
 
-### 1. Streaming & Stateful Edge Actors
-- [ ] **WebSocket `101 Upgrade` / SSE streaming & Durable Object-style stateful actors**
+### 1. Security Audit, Storage Conformance & Public VPS Launch
+- [ ] Pre-internet hypervisor & boundary security audit (`petard` + `bloodmist`)
+- [ ] Turnkey release-binary VPS deploy & 14-process CI cluster smoke test
