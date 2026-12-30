@@ -1,13 +1,13 @@
 # bloodmist
 
-**Cloudflare-in-a-box in pure Blood**: a single-binary edge host unifying TLS 1.3 HTTP routing, sub-ms microVM workers, KV, S3/R2 object storage, and SQLite with **zero sockets between layers**, zero Docker, zero guest Linux kernel, zero Node, and zero user-written JavaScript.
+**Cloudflare-in-a-box in pure Blood**: a self-hosted edge platform unifying HTTP/2 & AWS-LC TLS 1.3 routing, sub-millisecond hardware microVM workers (WASI Preview 1, Blood-Wasm, Lua, native C), Durable Objects (WebSockets & SSE), Valkey KV & Streams, 4+2 Reed-Solomon S3/R2 object storage, serverless SQLite 3 (with Cloudflare D1 v4 compat), and VSR+PAR consensus — with **zero sockets between layers** in single-binary mode, zero guest Linux kernel, zero Node, and zero user-written JavaScript.
 
 ![Bloodmist Live Edge Console](docs/screenshot.png)
 
-Every component in the stack is written in pure Blood (`0.0.26`) with zero `unsafe`, zero lint findings, native pure-Blood TLS 1.3 (`pkg/tls`), and end-to-end OpenTelemetry (`pkg/otel` W3C `traceparent` + OTLP/HTTP JSON export). The architecture scales cleanly in both directions:
+Every component in the stack is written in **Blood `0.0.28`** with **zero `unsafe` in Blood**, **zero lint findings**, **statically-linked AWS-LC TLS 1.3 & cryptography** (`tls.awslc` / `crypto.awslc` — zero dynamic `libssl`/`libcrypto` links), **end-to-end HTTP/2** (`h2` ALPN + `h2c`), and **OpenTelemetry** (`pkg/otel` W3C `traceparent` + OTLP/HTTP JSON export + Prometheus `/metrics`). The architecture scales cleanly in both directions:
 
-1. **Scale Down — Single-Binary Direct Mode (`./target/bloodmist`):** Embeds `bloodbal` (`pkg/h1`), native TLS 1.3 (`pkg/tls`), OpenTelemetry (`pkg/otel`), `petard` (`DirectRuntime` HVF/KVM), `bloodkey` (`pkg/store`), `b4` (`pkg/engine`), and `bloodrow` (`rowstore` pure-Blood SQLite 3, plus optional `--d1-compat`) in **one process with zero inter-tier sockets**.
-2. **Scale Up — Distributed Multi-Node Cluster (`./scripts/up.sh` or multi-host):** Splits each tier into independently scalable daemons communicating over **Peer mTLS 1.3**, backed by `bloodpact` VSR+PAR consensus, `b4` 4+2 Cauchy Reed-Solomon erasure coding with self-healing, `bloodrow` HRW write forwarding + PITR snapshots, and `bloodkey` replication + Sentinel HA.
+1. **Scale Down — Single-Binary Direct Mode (`./target/bloodmist`):** Embeds `bloodbal` (`pkg/h1`), AWS-LC TLS 1.3 + HTTP/2 (`h2`/`h2c`), Durable Objects + RFC 6455 WebSockets + SSE, cron/queue triggers, edge rate limiting, OpenTelemetry, `petard` (`DirectRuntime` HVF/KVM + `--workers N` multi-core pool / lock-free SHM IPC), `bloodkey` (`pkg/store` + BKDB persistence), `b4` (`pkg/engine`), and `bloodrow` (`rowstore` pure-Blood SQLite 3 + optional `--d1-compat`) in **one process with zero inter-tier sockets**.
+2. **Scale Up — Distributed Multi-Node Cluster (`./deploy/cluster-up.sh` or multi-host):** Splits each tier into a 14-process independently scalable cluster communicating over **AWS-LC Ed25519 Peer mTLS 1.3 & HTTP/2**, backed by `bloodpact` Multi-VSR+PAR consensus, `b4` 4+2 Cauchy Reed-Solomon erasure coding with BLAKE3 bit-rot scrubbing & self-healing, `bloodrow` HRW write forwarding + WAL-frame replication + PITR snapshots, and `bloodkey` replication + Sentinel HA. Runs comfortably on a **$5–$10/mo 2 vCPU / 2 GB RAM `/dev/kvm` VPS** using prebuilt SHA256-verified binaries + `bloodmist-web-bundle.tar.gz` (`deploy/cloud-init-kvm.yml`, zero Blood compiler or LTO on the VPS).
 
 ## Architecture
 
@@ -20,31 +20,33 @@ Every component in the stack is written in pure Blood (`0.0.26`) with zero `unsa
 
 ```mermaid
 flowchart TB
-    Client["Browser / curl / D1 Client<br/>HTTP/1.1 Keep-Alive or TLS 1.3"]
+    Client["Browser / curl / D1 Client<br/>HTTP/2 (h2/h2c), HTTP/1.1, WS/WSS, SSE · AWS-LC TLS 1.3"]
     Otel["OpenTelemetry Collector<br/>OTLP/HTTP JSON & Prometheus /metrics"]
 
     subgraph BM["bloodmist Single Binary (std.sys.Poll non-blocking reactor)"]
-        TLS["pkg/tls<br/>Native Pure-Blood TLS 1.3"]
-        H1["bloodbal / pkg/h1<br/>Zero-Alloc RFC 9112/9110 Parser"]
+        TLS["tls.awslc + http.H2Conn<br/>Statically-Linked AWS-LC TLS 1.3 & HTTP/2"]
+        H1["bloodbal / pkg/h1<br/>Zero-Alloc RFC 9112/9110 Parser + Rate Limit"]
+        RT["Realtime & Triggers<br/>Durable Objects · RFC 6455 WS · SSE · Cron · Queues"]
         OT["pkg/otel<br/>W3C traceparent + Span Batcher"]
 
-        subgraph Compute["petard DirectRuntime (HVF / KVM Sub-ms MicroVM Snapshot)"]
-            W1["edge_router.wasm<br/>blood-web SSR + Wasm Island"]
-            W2["api_counter.wasm & shortener.wasm<br/>Blood-to-Wasm Workers"]
-            W3["hello.lua<br/>Lua MicroVM (KV/R2/SQL bindings)"]
-            W4["sha256.bin<br/>Bare-Metal Native MicroVM"]
+        subgraph Compute["petard DirectRuntime (HVF/KVM · 9 us Dirty-Page Snapshots · --workers N)"]
+            W1["edge_router.wasm<br/>blood-web Live SSR + wasm32 Edge Console"]
+            W2["api_counter.wasm & shortener.wasm<br/>Blood-to-Wasm & WASI Preview 1 Workers"]
+            W3["hello.lua & lua_playground<br/>Lua MicroVM (KV/R2/SQL & 0-cap Sandbox)"]
+            W4["sha256.bin<br/>Bare-Metal Native C MicroVM"]
         end
 
         subgraph Embedded["In-Process Storage (Direct Function Calls, 0 Sockets)"]
-            KV["bloodkey / pkg/store<br/>Valkey KV (petard:&lt;app&gt;: isolation)"]
-            R2["b4 / pkg/engine<br/>S3/R2 Object Store (/r2/*)"]
-            SQL["bloodrow / rowstore<br/>Pure-Blood SQLite 3 (/sql/* & optional --d1-compat)"]
+            KV["bloodkey / pkg/store + persist<br/>Valkey KV, Streams & BKDB Persistence"]
+            R2["b4 / pkg/engine<br/>S3/R2 Object Store (/r2/*) + Scrubber"]
+            SQL["bloodrow / rowstore<br/>Pure-Blood SQLite 3 (/sql/* & --d1-compat)"]
         end
     end
 
     Client --> TLS --> H1
     H1 --> OT
     OT -.->|"OTLP/HTTP JSON"| Otel
+    H1 --> RT --> SQL
     H1 --> Compute
     H1 --> R2
     H1 --> SQL
@@ -53,38 +55,41 @@ flowchart TB
     Compute -->|"In-VM hostcalls (0 sockets)"| SQL
 ```
 
-### Mode 2: Fully Distributed Multi-Node Cluster Mode (Peer mTLS 1.3 + HA)
+### Mode 2: Fully Distributed Multi-Node Cluster Mode (Ed25519 Peer mTLS 1.3 + HTTP/2 + HA)
 
 ```mermaid
 flowchart TB
-    Clients["Clients / Browsers / S3 & D1 SDKs<br/>HTTPS (TLS 1.3) & RESP3/TLS"]
-    Collector["OpenTelemetry Collector & Prometheus<br/>End-to-End W3C traceparent"]
+    Clients["Clients / Browsers / S3 & D1 SDKs<br/>HTTP/2 (h2/h2c), HTTPS (AWS-LC TLS 1.3), WS/SSE, RESP3/TLS"]
+    Collector["OpenTelemetry Collector & Prometheus<br/>End-to-End W3C traceparent + /metrics"]
 
-    subgraph Edge["Edge Ingress & Compute Tier"]
-        LB["bloodbal Edge Proxies<br/>Native TLS 1.3 + Active Health Checks"]
-        PD["petard Daemon Pools (--workers N)<br/>Multi-Process HVF / KVM MicroVMs"]
+    subgraph Edge["Edge Ingress, Compute & Realtime Tier"]
+        LB["bloodbal Edge Proxies<br/>HTTP/2 + AWS-LC TLS 1.3 + O(1) Rate Limit + Health Checks"]
+        PD["petard Daemon Pools (--workers N)<br/>Multi-Process HVF/KVM MicroVMs (WASI/Wasm/Lua/Native)"]
+        DO["bloodmist Realtime Sidecar<br/>Durable Objects · RFC 6455 WebSockets · SSE"]
     end
 
     subgraph Data["Distributed State, Storage & SQL Tier"]
-        BK["bloodkey Primary + Replicas<br/>Valkey KV + Sentinel HA (TLS 1.3)"]
-        BR["bloodrow SQLite Nodes (HRW Sharded)<br/>Native /v1/* + Optional --d1-compat"]
-        B4GW["b4 S3/R2 Gateways<br/>SigV4 + 4+2 Cauchy RS + Self-Healing"]
-        B4N["b4 Storage Daemons (6+ Nodes)<br/>BLAKE3-Verified RS Shards"]
-        BP["bloodpact Quorum (3-5 Nodes)<br/>Multi-VSR+PAR Consensus + SWIM"]
+        BK["bloodkey Primary + Replicas<br/>Valkey 8.1 KV, Streams & Sentinel HA (AWS-LC TLS 1.3)"]
+        BR["bloodrow SQLite Nodes (HRW + --readonly Replica)<br/>HTTP/2 · Native /v1/* + Optional --d1-compat"]
+        B4GW["b4 S3/R2 Gateways<br/>HTTP/2 · AWS-LC SigV4 · 4+2 Cauchy RS · bsqlite Index"]
+        B4N["b4 Storage Daemons (6+ Nodes)<br/>4 MiB Striped BLAKE3-Verified RS Shards + Scrubber"]
+        BP["bloodpact Quorum (3-5 Nodes)<br/>Multi-VSR+PAR Consensus + SWIM + Atomic /v1/txn"]
     end
 
     Clients --> LB
-    LB -->|"Unix / TCP + traceparent"| PD
+    LB -->|"HTTP + traceparent"| PD
+    LB -->|"WS / SSE / DO"| DO
     PD -->|"RESP / TLS 1.3"| BK
-    PD -->|"S3 SigV4 / HTTPS"| B4GW
-    PD -->|"HTTP / D1 v4 / TLS 1.3"| BR
+    PD -->|"S3 SigV4 / HTTP"| B4GW
+    PD -->|"SQL / D1 v4"| BR
+    DO -->|"DO Actor State"| BR
 
-    BR <-->|"HRW Write Forwarding (Peer mTLS 1.3)"| BR
+    BR <-->|"HRW Forward + WAL Frames (Ed25519 Peer mTLS)"| BR
     BR -->|"CAS Fencing & Op Log"| BP
-    BR -->|"PITR .sqlite Snapshots (SigV4)"| B4GW
-    B4GW <-->|"4+2 RS Shards (Peer mTLS 1.3)"| B4N
+    BR -->|"PITR .sqlite Snapshots (AWS-LC SigV4)"| B4GW
+    B4GW <-->|"4+2 RS Shards (Ed25519 Peer mTLS)"| B4N
     B4GW -->|"Cluster Metadata"| BP
-    BP <-->|"VSR+PAR & SWIM Mesh (Peer mTLS 1.3)"| BP
+    BP <-->|"VSR+PAR & SWIM Mesh (Ed25519 Peer mTLS)"| BP
 
     LB -.->|"OTLP/HTTP"| Collector
     BK -.->|"OTLP/HTTP"| Collector
@@ -99,13 +104,21 @@ flowchart TB
 
 | Layer | Project | Capabilities |
 |---|---|---|
-| **Edge Proxy** | [`bloodbal`](https://github.com/mcroydon/bloodbal) | Zero-allocation, RFC 9112/9110-hardened HTTP/1.1 reverse proxy and load balancer with native TLS 1.3 termination, upstream pooling, health checks, and W3C `traceparent` propagation |
-| **MicroVM Compute** | [`petard`](https://github.com/mcroydon/petard) | Sub-millisecond hardware-isolated microVM sandbox (Apple Silicon HVF & Linux KVM) running untrusted Blood, Wasm, and Lua workers with capability-gated direct KV, R2, and SQLite bindings |
-| **State / KV** | [`bloodkey`](https://github.com/mcroydon/bloodkey) | Valkey/Redis-compatible in-memory data store with RESP2/RESP3, RDB/AOF persistence, replication, Sentinel HA, native TLS 1.3, OpenTelemetry, and zero-copy embedded mode |
-| **Object Store** | [`b4`](https://github.com/mcroydon/b4) | S3/R2-compatible object store with SigV4 auth, multipart uploads, versioning, branchless 4+2 Cauchy Reed-Solomon erasure coding with BLAKE3 bit-rot detection & self-healing, TLS 1.3, and Peer mTLS 1.3 |
-| **Consensus** | [`bloodpact`](https://github.com/mcroydon/bloodpact) | Multi-shard Viewstamped Replication (VSR+PAR) and SWIM+Lifeguard consensus engine providing Jepsen-verified linearizable KV/CAS coordination, snapshot compaction, OpenTelemetry, and Peer mTLS 1.3 |
-| **Serverless SQL** | [`bloodrow`](https://github.com/mcroydon/bloodrow) | Pure-Blood serverless SQLite 3 engine (100% C `sqlite3` interoperable via `bsqlite`) with pooled handles, hardened SQL/tenant ACLs, atomic batches, HRW write forwarding over Peer mTLS 1.3, `bloodpact` CAS fencing, `b4` PITR snapshots, and opt-in `--d1-compat` |
-| **Web Frontend** | [`blood-web`](https://github.com/anomalyco/blood-web) | SSR HTML, zero-JS Tier 0 pages, zero-import `wasm32` interactive islands, and native `WorkerReq`/`WorkerAction` edge routing |
+| **Edge Proxy** | [`bloodbal`](https://github.com/mcroydon/bloodbal) (`v0.4.5`) | Zero-allocation RFC 9112/9110 HTTP/1.1 & multiplexed HTTP/2 (`h2` ALPN + `h2c`, CVE-2023-44487 rapid-reset defense) reverse proxy with statically-linked AWS-LC TLS 1.3, O(1) token-bucket rate limiting, `trusted_proxies`, upstream pooling, active health checks, and OpenTelemetry |
+| **MicroVM Compute** | [`petard`](https://github.com/mcroydon/petard) (`v0.3.12`) | Sub-millisecond OS-less hardware microVMs (Apple Silicon HVF & Linux x86_64/ARM64 `/dev/kvm`) with `~9 µs` P50 dirty-page incremental snapshots, WASI Preview 1, Blood-to-Wasm, expanded Lua (incl. 0-cap sandbox), native C, and capability-gated KV, R2, and SQLite bindings |
+| **State / KV** | [`bloodkey`](https://github.com/mcroydon/bloodkey) (`v0.9.4`) | 100% Valkey 8.1 API parity (243/243 commands) with RESP2/RESP3, Streams, RDB/BKDB/AOF persistence, replication, Sentinel HA, Valkey Cluster, statically-linked AWS-LC TLS 1.3, OpenTelemetry, and zero-copy embedded mode |
+| **Object Store** | [`b4`](https://github.com/mcroydon/b4) (`v0.3.6`) | S3/R2-compatible object store with HTTP/2, AWS-LC SigV4 & TLS 1.3, multipart uploads, versioning, 4 MiB striped 4+2 Cauchy Reed-Solomon erasure coding, continuous BLAKE3 bit-rot scrubbing & self-healing, online node rebalancing, `bsqlite` B-tree metadata index, and Ed25519 Peer mTLS 1.3 |
+| **Consensus** | [`bloodpact`](https://github.com/mcroydon/bloodpact) (`v0.3.5`) | Multi-shard Viewstamped Replication (VSR+PAR) and SWIM+Lifeguard consensus providing Jepsen Knossos + Elle verified linearizable KV/CAS & multi-key atomic transactions (`POST /v1/txn`), online shard migration, log compaction, OpenTelemetry, `h2c`, and AWS-LC Ed25519 Peer mTLS 1.3 |
+| **Serverless SQL** | [`bloodrow`](https://github.com/mcroydon/bloodrow) (`v0.3.7`) | Pure-Blood serverless SQLite 3 (`bsqlite`, 100% C `sqlite3` interoperable) with HTTP/2, AWS-LC TLS 1.3 & SigV4, prepared-statement LRU cache, `BLRF` WAL-frame replication, HRW forwarding over Ed25519 Peer mTLS, `bloodpact` CAS fencing, `b4` PITR snapshots, per-tenant quotas, `--readonly` replicas, and opt-in `--d1-compat` |
+| **Web Frontend** | [`blood-web`](https://github.com/anomalyco/blood-web) | Live SSR HTML, zero-JS Tier 0 pages, zero-import `wasm32` interactive islands (shared `web/island/pages.blood`), and native `WorkerReq`/`WorkerAction` edge routing |
+| **Load Generator** | [`bloodwrk`](https://github.com/mcroydon/bloodwrk) (`v0.3.4`) | Pure-Blood HTTP/1.1, HTTP/2 (`h2`/`h2c`), and AWS-LC TLS 1.3 load generator with fixed-memory HDR histograms, Coordinated Omission pacing, TOML scenarios, and CI regression gates |
+
+## What Bloodmist Ships Out of the Box
+
+- **Interactive Edge Console & Zero-Capability Lua MicroVM Playground (`web/island/console.blood`):** Hydrates server-rendered HTML with zero user-written JavaScript, featuring a live shared Durable Object counter (`counter/lobby`), an editable Lua playground executing user code inside a zero-capability Petard microVM (`50 ms` watchdog, `500K` step gas, `16 KB` output cap — with hostile infinite-loop & escape presets), and one-click telemetry/storage/consensus/D1 controls.
+- **Durable Objects, RFC 6455 WebSockets & Server-Sent Events (`app/bloodmist/realtime.blood`):** Co-located persistent `bloodrow` SQLite 3 actor state (`/do/<class>/<id>`), atomic `/inc`, `/state`, `/broadcast`, WebSocket rooms (`/do/<class>/<id>/ws`, `/ws/echo` over `ws://` and `wss://`), and live SSE feeds (`/do/<class>/<id>/events`, `/v1/logs/stream`).
+- **Developer Workflow, Triggers & Rate Limiting:** `bloodmist dev` (BLAKE3 file-hash hot-reload), `bloodmist init` / `deploy` / `logs` CLI, cron schedules (`@every`, `*/N * * * *`), `bloodkey` Stream Queue triggers (`POST /v1/queues/<q>/messages`), and atomic fixed-window edge rate limiting (`429` + `Retry-After`).
+- **Hardened Public Demo & 2 GB KVM VPS Blueprint (`deploy/`):** `--demo-mode` public guardrails (read-only D1 replica, destructive admin/bucket blocks, 256 KiB body cap, rate limiting, `trusted_proxies` for Cloudflare Tunnel), 3-layer zero-egress `systemd` eBPF lockdown, non-root `deploy/compose.yml`, and `deploy/cloud-init-kvm.yml` for sub-$10/mo 2 vCPU / 2 GB RAM `/dev/kvm` hosts.
 
 ## Quickstart
 
@@ -120,35 +133,44 @@ flowchart TB
 ./target/bloodmist --config config/workers.toml --port 8080 --workers 4 \
   --kv-data ./data/kv --r2-data ./data/r2 --sql-data ./data/sql --d1-compat
 
-# 2c. Scaffold, live-deploy (zero curl), and inspect worker logs via the built-in CLI
+# 2c. Dev hot-reload, scaffold, live-deploy (zero curl), and inspect worker logs via the built-in CLI
 ./target/bloodmist init greeter --kind lua
+./target/bloodmist dev --config config/workers.toml --port 8080
 ./target/bloodmist deploy greeter.lua --name greeter --route /greeter --kv --token "$BLOODMIST_ADMIN_TOKEN"
 ./target/bloodmist logs --limit 20
 
-# 2d. Enable native pure-Blood TLS 1.3 (+ optional D1 compat & OpenTelemetry OTLP/HTTP)
+# 2d. Enable statically-linked AWS-LC TLS 1.3 + HTTP/2 (h2 ALPN) + OpenTelemetry OTLP/HTTP
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces \
   ./target/bloodmist --config config/workers.toml --port 8443 --tls-cert cert.pem --tls-key key.pem --d1-compat
 
-# 2e. Or run the full 14-process Peer mTLS 1.3 distributed cluster (see deploy/README.md for Hetzner cloud-init)
-./deploy/cluster-up.sh --smoke   # automated end-to-end cluster check
-./deploy/cluster-up.sh           # or keep live on http://127.0.0.1:18080/
+# 2e. Run the full 14-process Ed25519 Peer mTLS 1.3 + HTTP/2 distributed cluster (using prebuilt releases)
+./deploy/cluster-up.sh --download-releases --demo-mode --smoke   # automated 22-check E2E smoke test
+./deploy/cluster-up.sh --download-releases --demo-mode           # or keep live on http://127.0.0.1:18080/
 ```
 
-Then open **http://127.0.0.1:8080/** in your browser to use the live **`blood-web` interactive WebAssembly Edge Console** (including the live **POST D1 /query** and **POST D1 /raw** demo buttons), or test every service via `curl`:
+See [deploy/README.md](deploy/README.md) for zero-compiler **$5–$10/mo 2 GB `/dev/kvm` VPS provisioning** (`deploy/cloud-init-kvm.yml`), zero-egress `systemd` lockdown, Cloudflare Tunnel / Tailscale Funnel ingress, and hardened Docker/Podman deployment.
+
+Then open **http://127.0.0.1:8080/** in your browser to use the live **`blood-web` interactive WebAssembly Edge Console**, or test every service via `curl`:
 
 ```sh
 # Blood-web SSR homepage & Tier 0 architecture page (0 B JS, 0 B WASM)
 curl -i http://127.0.0.1:8080/
 curl http://127.0.0.1:8080/about/
 
-# Blood-to-Wasm JSON counter backed by embedded bloodkey KV & URL shortener
+# Zero-capability hardware-microVM Lua Playground & Blood-Wasm KV counter
+curl -X POST -d 'print("hello from KVM: " .. (6 * 7))' http://127.0.0.1:8080/v1/apps/lua_playground/run
 curl -X POST http://127.0.0.1:8080/api/counter
 curl -X POST -d 'blood=https://blood-lang.org' http://127.0.0.1:8080/go
 
-# Isolated Lua microservice (add ?storage=1 to exercise in-VM R2 + SQLite hostcalls)
+# Isolated Lua microservice (add ?storage=1 to exercise in-VM KV + R2 + SQLite hostcalls)
 curl -X POST -d 'hello-mist' 'http://127.0.0.1:8080/api/lua?storage=1'
 
-# Embedded b4 R2 Object Store & bloodrow SQLite 3 stats + Prometheus metrics
+# Durable Objects + live Server-Sent Events (SSE)
+curl -X POST http://127.0.0.1:8080/do/counter/lobby/inc
+curl -N http://127.0.0.1:8080/do/counter/lobby/events
+
+# HTTP/2 (h2c), AWS-LC TLS/Crypto stats, R2/SQL stats & Prometheus metrics
+curl --http2-prior-knowledge http://127.0.0.1:8080/v1/tls/stats
 curl http://127.0.0.1:8080/v1/r2/stats
 curl http://127.0.0.1:8080/v1/sql/stats
 curl http://127.0.0.1:8080/metrics
@@ -157,38 +179,40 @@ curl http://127.0.0.1:8080/metrics
 curl -X POST http://127.0.0.1:8080/client/v4/accounts/local/d1/database/demo/query \
   -H 'Content-Type: application/json' \
   -d '{"sql":"SELECT id, name, component, region FROM edge_items ORDER BY id","params":[]}'
-
-curl -X POST http://127.0.0.1:8080/client/v4/accounts/local/d1/database/demo/raw \
-  -H 'Content-Type: application/json' \
-  -d '{"sql":"SELECT id, name, component FROM edge_items ORDER BY id","params":[]}'
 ```
 
 ## End-to-End Verification
 
 ```sh
-# Direct Blood-to-Blood single-binary probe, security checks + Keep-Alive benchmark (23 probes)
+# Direct Blood-to-Blood single-binary probe, security checks + Keep-Alive benchmark
 python3 tools/direct_probe.py ./target/bloodmist
 
-# Native pure-Blood TLS 1.3 ingress verification (11 probes)
+# Statically-linked AWS-LC TLS 1.3 & HTTP/2 (h2/h2c) ingress verification
 python3 tools/tls_probe.py ./target/bloodmist
 
-# Opt-in Cloudflare D1 v4 REST compatibility & Edge Console demo verification (5 probes)
+# Durable Objects, RFC 6455 WebSockets & Server-Sent Events probe
+python3 tools/realtime_do_probe.py ./target/bloodmist
+
+# Opt-in Cloudflare D1 v4 REST compatibility & Edge Console demo verification
 python3 tools/d1_compat_probe.py ./target/bloodmist
 
-# End-to-end OpenTelemetry W3C traceparent + OTLP/HTTP JSON export probe (2 probes)
+# End-to-end OpenTelemetry W3C traceparent + OTLP/HTTP JSON export probe
 python3 tools/otel_probe.py ./target/bloodmist
 
-# Dev hot-reload & live deploy, cron/queue triggers & rate limiting, multi-core pool, and durable KV/SHM/CLI DX
+# Dev hot-reload & live deploy, cron/queue triggers & rate limiting, multi-core pool, durable KV/SHM/CLI DX & WASI/dirty-page snapshots
 python3 tools/dev_deploy_probe.py ./target/bloodmist
 python3 tools/triggers_ratelimit_probe.py ./target/bloodmist
 python3 tools/multicore_probe.py ./target/bloodmist
 python3 tools/prod_dx_probe.py ./target/bloodmist
 python3 tools/wasi_dirty_probe.py ./target/bloodmist
+
+# Full 14-process Ed25519 Peer mTLS 1.3 + HTTP/2 distributed cluster smoke test
+./deploy/cluster-up.sh --download-releases --demo-mode --smoke
 ```
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) — covering shipped **v0.5.x** (Direct Blood-to-Blood single binary uniting `bloodbal`, native TLS 1.3 `pkg/tls`, `petard` in-VM KV/R2/SQL bindings, `bloodkey`, `b4`, `bloodrow`, opt-in `--d1-compat`, OpenTelemetry, Prometheus `/metrics`, and distributed cluster parity).
+See [ROADMAP.md](ROADMAP.md) — covering shipped **v0.5.17** (Direct Blood-to-Blood single binary & 14-process distributed cluster uniting `bloodbal`, `petard`, `bloodkey`, `b4`, `bloodrow`, `bloodpact`, and `blood-web` on Blood `0.0.28` with statically-linked AWS-LC TLS 1.3/Crypto, end-to-end HTTP/2, Durable Objects/WS/SSE, WASI Preview 1, dirty-page snapshots, D1 compat, OpenTelemetry, and 2 GB KVM VPS deployment).
 
 ## License
 
