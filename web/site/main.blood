@@ -5,64 +5,6 @@
 ///   /404.html -> Tier 0 custom 404 page
 namespace bloodmist_site
 
-priv fn brand_mark(mut v: web.View<web.NoMsg>) {
-    v.svg("0 0 32 32") { v =>
-        v.class("wordmark__icon")
-        v.aria_hidden()
-        v.svg_rect { v =>
-            v.attr("x", "3"); v.attr("y", "3"); v.attr("width", "26"); v.attr("height", "26"); v.attr("rx", "6")
-            v.attr("fill", "none"); v.attr("stroke", "currentColor"); v.attr("stroke-width", "2.5")
-        }
-        v.svg_rect { v =>
-            v.attr("x", "11"); v.attr("y", "11"); v.attr("width", "10"); v.attr("height", "10"); v.attr("rx", "2")
-            v.attr("fill", "#e11d48")
-        }
-    }
-}
-
-priv fn draw_header(with_theme: bool, mut v: web.View<web.NoMsg>) {
-    v.header { v =>
-        v.class("header")
-        v.a("/") { v =>
-            v.class("wordmark")
-            brand_mark(mut v)
-            v.span { v => v.text("bloodmist") }
-        }
-        v.nav { v =>
-            v.class("nav")
-            v.a("/") { v => v.text("Console") }
-            v.a("/about/") { v => v.text("Architecture (0 B JS)") }
-            v.a("/edge/ping") { v => v.text("/edge/ping") }
-            v.a("/v1/apps") { v => v.text("/v1/apps") }
-            if with_theme {
-                v.button { v =>
-                    v.type_attr("button")
-                    v.class("nav__btn")
-                    v.client_theme_toggle()
-                    v.text("Theme")
-                }
-            }
-        }
-    }
-}
-
-priv fn draw_footer(mut v: web.View<web.NoMsg>) {
-    v.footer { v =>
-        v.class("footer")
-        v.span { v => v.text("Bloodmist — Pure-Blood Edge Workers Stack · MIT License") }
-        v.div { v =>
-            v.class("footer__links")
-            v.a("https://github.com/mcroydon/bloodbal") { v => v.text("bloodbal") }
-            v.a("https://github.com/mcroydon/petard") { v => v.text("petard") }
-            v.a("https://github.com/mcroydon/bloodkey") { v => v.text("bloodkey") }
-            v.a("https://github.com/mcroydon/b4") { v => v.text("b4") }
-            v.a("https://github.com/mcroydon/bloodrow") { v => v.text("bloodrow") }
-            v.a("https://github.com/mcroydon/bloodpact") { v => v.text("bloodpact") }
-            v.a("https://github.com/anomalyco/blood-web") { v => v.text("blood-web") }
-        }
-    }
-}
-
 priv struct PageMeta {
     title: str
     desc: str
@@ -80,32 +22,6 @@ priv fn base_head(meta: PageMeta) -> web.Head {
     h
 }
 
-priv fn layer_card(tag: str, title: str, desc: str, mut v: web.View<web.NoMsg>) {
-    v.div { v =>
-        v.class("card")
-        v.span { v => v.class("card__tag"); v.text(tag) }
-        v.h3 { v => v.class("card__title"); v.text(title) }
-        v.p { v => v.class("card__desc"); v.text(desc) }
-    }
-}
-
-priv fn curl_row(label: str, cmd: str, mut v: web.View<web.NoMsg>) {
-    v.div { v =>
-        v.class("cmd-row")
-        v.span { v => v.class("cmd-row__lbl"); v.text(label) }
-        v.div { v =>
-            v.class("cmd-box")
-            v.code { v => v.text(cmd) }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("cmd-box__copy")
-                v.client_copy(cmd, "Copied")
-                v.text("Copy")
-            }
-        }
-    }
-}
-
 priv struct HomeCtx {
     origin: str
     css_url: str
@@ -115,57 +31,10 @@ priv struct HomeCtx {
 
 priv fn home_page(ctx: HomeCtx) -> web.Document {
     let v = web.View.new<web.NoMsg>()
-    v.main_el { v =>
-        v.class("page")
-        draw_header(true, mut v)
-
-        v.section { v =>
-            v.class("hero")
-            v.span { v => v.class("eyebrow"); v.text("PURE-BLOOD CLOUDFLARE WORKERS STACK") }
-            v.h1 { v => v.text("Aerosolized edge compute in 100% Blood.") }
-            v.p { v =>
-                v.text("Cloudflare-in-a-box in 100% pure Blood: bloodbal (TLS 1.3 edge proxy), petard (sub-ms HVF/KVM microVMs with WASI Preview 1 & dirty-page snapshots), bloodkey (Valkey KV), b4 (4+2 RS R2/S3), bloodrow (serverless SQLite 3 + D1 compat), bloodpact (VSR+PAR consensus), and blood-web (SSR + zero-import WASM islands).")
-            }
-        }
-
-        v.section { v =>
-            v.class("panel")
-            v.h2 { v => v.text("Live Edge Console (blood-web wasm32 island)") }
-            v.p { v => v.class("muted"); v.text("Every button below executes real Bloodmist edge endpoints: hardware microVMs, dirty-page snapshot pools, durable KV, b4 R2 scrubbing, SQLite/D1, triggers, and live execution logs.") }
-            v.island_of<web.NoMsg, console_island.State, console_island.Msg>(
-                web.IslandSpec { name: "edge-console", src: ctx.island_wasm.clone(), trigger: .Load, state: "" },
-                console_island.State.initial,
-                console_island.draw,
-            )
-        }
-
-        v.section { v =>
-            v.class("grid")
-            layer_card("EDGE · TLS 1.3", "bloodbal", "CVE-hardened HTTP/1.1 reverse proxy with native pure-Blood TLS 1.3, zero-alloc routing, O(1) rate limiting, and OpenTelemetry.", mut v)
-            layer_card("COMPUTE · HVF/KVM", "petard", "Sub-millisecond OS-less microVMs (9 us P50 via dirty-page incremental snapshots) running WASI Preview 1, Blood-Wasm, Lua, and native C.", mut v)
-            layer_card("KV · STREAMS", "bloodkey", "Valkey 8.1-compatible KV & Streams store with BKDB disk persistence, Sentinel HA, and per-worker namespace isolation.", mut v)
-            layer_card("OBJECT · 4+2 RS", "b4", "S3/R2-compatible object store with SigV4, 4 MiB Cauchy Reed-Solomon striping, continuous bit-rot scrubbing, and Peer mTLS 1.3.", mut v)
-            layer_card("SQL · D1 COMPAT", "bloodrow", "Pure-Blood serverless SQLite 3 engine with WAL-frame replication, per-tenant disk/timeout quotas, and opt-in Cloudflare D1 v4 REST.", mut v)
-            layer_card("CONSENSUS · VSR", "bloodpact", "Multi-VSR + PAR consensus & SWIM+Lifeguard membership providing Jepsen-verified linearizable KV/CAS coordination over Peer mTLS 1.3.", mut v)
-            layer_card("WEB · WASM", "blood-web", "SSR HTML + zero-JS Tier 0 pages + zero-import wasm32 interactive islands and edge routing with zero user-written JavaScript.", mut v)
-        }
-
-        v.section { v =>
-            v.class("panel")
-            v.h2 { v => v.text("Try the Edge Services from CLI") }
-            curl_row("Lua MicroVM Playground (0-cap)", "curl -X POST -d 'print(\"hi \" .. (6*7))' ${ctx.origin}/v1/apps/lua_playground/run", mut v)
-            curl_row("Blood-Wasm Counter (KV)", "curl -X POST ${ctx.origin}/api/counter", mut v)
-            curl_row("Lua MicroVM (KV + R2 + SQL)", "curl -X POST -d 'edge-test' '${ctx.origin}/api/lua?storage=1'", mut v)
-            curl_row("Native SHA-256 MicroVM", "curl -X POST -d 'bloodmist' ${ctx.origin}/api/sha256", mut v)
-            curl_row("Durable Object + Live SSE", "curl -N ${ctx.origin}/do/counter/lobby/events", mut v)
-            curl_row("Scaffold & Live Deploy CLI", "./target/bloodmist init demo --kind lua && ./target/bloodmist deploy demo.lua --name demo --route /demo --kv", mut v)
-        }
-
-        draw_footer(mut v)
-    }
+    console_island.draw_home_body(ctx.origin, ctx.island_wasm, false, mut v)
     let h = base_head(PageMeta {
         title: "bloodmist — Pure-Blood Edge Workers Stack",
-        desc: "Self-hosted Cloudflare Workers mini-stack built in 100% Blood: bloodbal + petard + bloodkey + blood-web.",
+        desc: console_island.SITE_DESC,
         canonical: ctx.canonical.clone(),
         css_url: ctx.css_url.clone(),
     })
@@ -175,23 +44,7 @@ priv fn home_page(ctx: HomeCtx) -> web.Document {
 
 priv fn about_page(css_url: str, canonical: str) -> web.Document {
     let v = web.View.new<web.NoMsg>()
-    v.main_el { v =>
-        v.class("page")
-        draw_header(false, mut v)
-        v.article { v =>
-            v.class("prose")
-            v.span { v => v.class("eyebrow"); v.text("TIER 0 STATIC PAGE · 0 B JS · 0 B WASM") }
-            v.h1 { v => v.text("How Bloodmist Works") }
-            v.p { v => v.text("This page ships zero bytes of JavaScript and zero bytes of WebAssembly — yet it is served directly by a zero-import blood-web Worker running inside a hardware-isolated Petard microVM behind bloodbal.") }
-            v.h2 { v => v.text("Request Flow") }
-            v.pre { v =>
-                v.class("console__output")
-                v.code { v => v.text("Browser / curl (HTTP/1.1 Keep-Alive)\n  -> bloodbal (HTTP/1.1 reverse proxy or direct bloodbal/h1 ingress)\n  -> petard (Apple Silicon HVF / Linux KVM microVM snapshot runtime)\n       ├── /            -> edge_router.wasm (live blood-web SSR + static dist/)\n       ├── /api/counter -> api_counter.wasm (Blood-to-Wasm + bloodkey KV)\n       ├── /go/*        -> shortener.wasm   (Blood-to-Wasm 201/302 + bloodkey KV)\n       ├── /api/lua     -> hello.lua        (Lua microVM + isolated KV namespace)\n       └── /api/sha256  -> sha256.bin       (Bare-metal native C microVM)\n  -> bloodkey (embedded in-process store.Store or standalone RESP2 server)") }
-            }
-            v.p { v => v.a("/") { v => v.text("<- Back to Live Edge Console") } }
-        }
-        draw_footer(mut v)
-    }
+    console_island.draw_about_body(mut v)
     let h = base_head(PageMeta {
         title: "Architecture — bloodmist",
         desc: "Zero-JS architecture guide for the Bloodmist pure-Blood edge workers stack.",
@@ -205,14 +58,14 @@ priv fn not_found_page(css_url: str) -> web.Document {
     let v = web.View.new<web.NoMsg>()
     v.main_el { v =>
         v.class("page")
-        draw_header(false, mut v)
+        console_island.draw_header(false, mut v)
         v.section { v =>
             v.class("prose")
             v.h1 { v => v.text("404 — Evaporated into the mist") }
             v.p { v => v.text("No static asset or edge worker route matched this path.") }
             v.p { v => v.a("/") { v => v.text("Return to Bloodmist Console") } }
         }
-        draw_footer(mut v)
+        console_island.draw_footer(mut v)
     }
     let h = base_head(PageMeta { title: "404 — bloodmist", desc: "Page not found.", canonical: "", css_url: css_url.clone() })
     h.robots = "noindex"
@@ -237,7 +90,7 @@ priv fn run_build() -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fai
     site.add_page("/", home_page(HomeCtx { origin: cli_origin, css_url: css_url.clone(), island_wasm: island_url.clone(), canonical: site.canonical("/") }))
     site.add_page("/about", about_page(css_url, site.canonical("/about/")))
     site.add_page("/404.html", not_found_page(css_url))
-    site.add_raw("llms.txt", "# bloodmist\n\nPure-Blood Cloudflare Workers mini-stack: bloodbal + petard + bloodkey + blood-web.\n")
+    site.add_raw("llms.txt", "# bloodmist\n\n${console_island.SITE_DESC}\n")
 
     let rep = site.build()?
 

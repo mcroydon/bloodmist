@@ -1,8 +1,8 @@
 /// Bloodmist Edge Router & Dynamic SSR Worker (`blood-web` zero-import `wasm32`).
 ///
 /// Runs directly inside a Petard hardware microVM (no JS shim, no Node, no Wrangler!):
-///   - `GET /`          -> Live dynamic `blood-web` SSR inferring the actual `Host` & port
-///                         (plus `X-Forwarded-Proto`) from each request — zero hardcoded ports!
+///   - `GET /`          -> Live dynamic `blood-web` SSR using shared `console_island.draw_home_body`,
+///                         inferring the actual `Host` & port (plus `X-Forwarded-Proto`) per request!
 ///   - `GET /edge/ping` -> JSON response from `web.WorkerAction.Reply`
 ///   - `GET /docs`      -> `302` redirect to `/about/`
 ///   - Everything else  -> `web.WorkerAction.asset_with` with strict CSP & security headers,
@@ -64,153 +64,12 @@ priv fn infer_origin(req: web.WorkerReq) -> str {
     "${proto}://${host}"
 }
 
-priv fn brand_mark(mut v: web.View<web.NoMsg>) {
-    v.svg("0 0 32 32") { v =>
-        v.class("wordmark__icon")
-        v.aria_hidden()
-        v.svg_rect { v =>
-            v.attr("x", "3"); v.attr("y", "3"); v.attr("width", "26"); v.attr("height", "26"); v.attr("rx", "6")
-            v.attr("fill", "none"); v.attr("stroke", "currentColor"); v.attr("stroke-width", "2.5")
-        }
-        v.svg_rect { v =>
-            v.attr("x", "11"); v.attr("y", "11"); v.attr("width", "10"); v.attr("height", "10"); v.attr("rx", "2")
-            v.attr("fill", "#e11d48")
-        }
-    }
-}
-
-priv fn layer_card(tag: str, title: str, desc: str, mut v: web.View<web.NoMsg>) {
-    v.div { v =>
-        v.class("card")
-        v.span { v => v.class("card__tag"); v.text(tag) }
-        v.h3 { v => v.class("card__title"); v.text(title) }
-        v.p { v => v.class("card__desc"); v.text(desc) }
-    }
-}
-
-priv fn curl_row(label: str, cmd: str, mut v: web.View<web.NoMsg>) {
-    v.div { v =>
-        v.class("cmd-row")
-        v.span { v => v.class("cmd-row__lbl"); v.text(label) }
-        v.div { v =>
-            v.class("cmd-box")
-            v.code { v => v.text(cmd) }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("cmd-box__copy")
-                v.client_copy(cmd, "Copied")
-                v.text("Copy")
-            }
-        }
-    }
-}
-
-priv fn render_header(mut v: web.View<web.NoMsg>) {
-    v.header { v =>
-        v.class("header")
-        v.a("/") { v =>
-            v.class("wordmark")
-            brand_mark(mut v)
-            v.span { v => v.text("bloodmist") }
-        }
-        v.nav { v =>
-            v.class("nav")
-            v.a("/") { v => v.text("Console") }
-            v.a("/about/") { v => v.text("Architecture (0 B JS)") }
-            v.a("/edge/ping") { v => v.text("/edge/ping") }
-            v.a("/v1/apps") { v => v.text("/v1/apps") }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("nav__btn")
-                v.client_theme_toggle()
-                v.text("Theme")
-            }
-        }
-    }
-}
-
-priv fn render_hero(mut v: web.View<web.NoMsg>) {
-    v.section { v =>
-        v.class("hero")
-        v.span { v => v.class("eyebrow"); v.text("PURE-BLOOD CLOUDFLARE WORKERS STACK · LIVE SSR") }
-        v.h1 { v => v.text("Aerosolized edge compute in 100% Blood.") }
-        v.p { v =>
-            v.text("One front-door HTTP/1.1 edge layer (bloodbal), a sub-millisecond Apple Silicon HVF / Linux KVM microVM runtime (petard), a Valkey-compatible KV store (bloodkey), and live SSR + zero-import WebAssembly islands (blood-web). Zero Docker. Zero guest OS. Zero user JS.")
-        }
-    }
-}
-
-priv fn render_console(origin: str, mut v: web.View<web.NoMsg>) {
-    let sub = "Serving on ${origin} — every button fires a real HTTP request into a Petard hardware microVM."
-    v.section { v =>
-        v.class("panel")
-        v.h2 { v => v.text("Live Edge Console (blood-web wasm32 island)") }
-        v.p { v => v.class("muted"); v.text(sub) }
-        v.island_of<web.NoMsg, console_island.State, console_island.Msg>(
-            web.IslandSpec { name: "edge-console", src: ISLAND_URL.clone(), trigger: .Load, state: "" },
-            console_island.State.initial,
-            console_island.draw,
-        )
-    }
-}
-
-priv fn render_layers(mut v: web.View<web.NoMsg>) {
-    v.section { v =>
-        v.class("grid")
-        layer_card("LAYER 1 · EDGE", "bloodbal + TLS 1.3", "CVE-hardened HTTP/1.1 parser & native pure-Blood TLS 1.3 termination with zero-alloc routing and keep-alive.", mut v)
-        layer_card("LAYER 2 · COMPUTE", "petard", "Sub-millisecond OS-less HVF/KVM nano-VMM running Blood-to-Wasm, blood-web Workers, Lua, and native C microVMs.", mut v)
-        layer_card("LAYER 3 · STATE", "bloodkey", "High-throughput Valkey/Redis-compatible KV & state store with automatic per-worker namespace isolation.", mut v)
-        layer_card("LAYER 4 · WEB", "blood-web", "Live SSR HTML + zero-import wasm32 interactive islands and edge routing with zero user-written JavaScript.", mut v)
-        layer_card("LAYER 5 · OBJECTS", "b4", "Pure-Blood S3/R2 object store embedded zero-socket or scaled across 4+2 Cauchy Reed-Solomon daemons.", mut v)
-        layer_card("LAYER 6 · SQL", "bloodrow", "Pure-Blood zero-FFI SQLite 3 database engine with direct microVM bindings and Raft/VSR cluster scale-out.", mut v)
-    }
-}
-
-priv fn render_cli(origin: str, mut v: web.View<web.NoMsg>) {
-    v.section { v =>
-        v.class("panel")
-        v.h2 { v => v.text("Try the Edge Services from CLI") }
-        curl_row("Blood-Wasm Counter (KV)", "curl -X POST ${origin}/api/counter", mut v)
-        curl_row("URL Shortener (201 -> 302)", "curl -X POST -d 'blood=https://blood-lang.org' ${origin}/go && curl -i ${origin}/go/blood", mut v)
-        curl_row("Lua Isolated MicroVM", "curl -X POST -d 'edge-test' '${origin}/api/lua?env=dev'", mut v)
-        curl_row("Native SHA-256 MicroVM", "curl -X POST -d 'bloodmist' ${origin}/api/sha256", mut v)
-        curl_row("blood-web Edge Worker", "curl ${origin}/edge/ping", mut v)
-        curl_row("Embedded b4 R2 Object Store", "curl -X PUT ${origin}/r2/assets && curl -X PUT -d 'hello' ${origin}/r2/assets/hi.txt", mut v)
-        curl_row("Embedded bloodrow SQLite 3", "curl -X POST -d '{\"name\":\"app\"}' ${origin}/sql/databases && curl -X POST -d '{\"sql\":\"SELECT 42\"}' ${origin}/sql/databases/app/query", mut v)
-        curl_row("Prometheus & TLS Telemetry", "curl ${origin}/metrics && curl ${origin}/v1/tls/stats", mut v)
-    }
-}
-
-priv fn render_footer(mut v: web.View<web.NoMsg>) {
-    v.footer { v =>
-        v.class("footer")
-        v.span { v => v.text("Bloodmist — Pure-Blood Edge Workers Stack · MIT License") }
-        v.div { v =>
-            v.class("footer__links")
-            v.a("https://github.com/mcroydon/bloodbal") { v => v.text("bloodbal") }
-            v.a("https://github.com/mcroydon/petard") { v => v.text("petard") }
-            v.a("https://github.com/mcroydon/bloodkey") { v => v.text("bloodkey") }
-            v.a("https://github.com/mcroydon/b4") { v => v.text("b4") }
-            v.a("https://github.com/mcroydon/bloodrow") { v => v.text("bloodrow") }
-            v.a("https://github.com/anomalyco/blood-web") { v => v.text("blood-web") }
-        }
-    }
-}
-
 priv fn render_home_ssr(origin: str) -> str {
     let v = web.View.new<web.NoMsg>()
-    v.main_el { v =>
-        v.class("page")
-        render_header(mut v)
-        render_hero(mut v)
-        render_console(origin, mut v)
-        render_layers(mut v)
-        render_cli(origin, mut v)
-        render_footer(mut v)
-    }
+    console_island.draw_home_body(origin, ISLAND_URL.clone(), true, mut v)
 
     let h = web.Head.new("bloodmist — Pure-Blood Edge Workers Stack")
-    h.description = "Self-hosted Cloudflare Workers mini-stack built in 100% Blood: bloodbal + petard + bloodkey + blood-web."
+    h.description = console_island.SITE_DESC
     h.canonical = "${origin}/"
     h.theme_color = "#0b090b"
     h.color_scheme = "dark light"

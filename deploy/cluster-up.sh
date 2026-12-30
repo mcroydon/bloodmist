@@ -175,17 +175,25 @@ BR_NODES="127.0.0.1:${BR_PORT_0},127.0.0.1:${BR_PORT_1}"
 for idx in 0 1; do
     bp=$((BR_PORT_0 + idx))
     mkdir -p "$DATA_DIR/br${idx}"
+    BR_EXTRA_ARGS=()
+    if [ "$DEMO_MODE" = "1" ] && [ "$idx" = "1" ]; then
+        # In --demo-mode, br1 is a strict read-only replica with no write-forwarding peers
+        # so public D1/SQL visitors can run arbitrary SELECTs without mutating or dropping demo data.
+        BR_EXTRA_ARGS=(--readonly)
+    else
+        BR_EXTRA_ARGS=(--nodes "$BR_NODES")
+    fi
     "$BLOODROW_BIN" server \
         --listen "127.0.0.1:${bp}" \
         --data "$DATA_DIR/br${idx}" \
         --name "br${idx}" \
-        --nodes "$BR_NODES" \
         --bloodpact "$BP_ENDPOINTS" \
         --b4 "127.0.0.1:${B4_GW_PORT}" \
         --d1-compat \
         --wal-frames \
         --max-db-bytes "$BR_MAX_DB_BYTES" \
-        --query-timeout-ms "$BR_TIMEOUT_MS" > "$DATA_DIR/logs/br${idx}.log" 2>&1 &
+        --query-timeout-ms "$BR_TIMEOUT_MS" \
+        "${BR_EXTRA_ARGS[@]}" > "$DATA_DIR/logs/br${idx}.log" 2>&1 &
     PIDS+=($!)
 done
 
@@ -226,10 +234,16 @@ for _ in $(seq 1 100); do
 done
 
 echo "==> 6/6 Starting bloodbal front-door reverse proxy (${EDGE_BIND}:${EDGE_PORT}, demo_mode=${DEMO_MODE})..."
+if [ "$DEMO_MODE" = "1" ]; then
+    BLOODROW_POOL_BACKENDS="[\"127.0.0.1:${BR_PORT_1}\"]"
+else
+    BLOODROW_POOL_BACKENDS="[\"127.0.0.1:${BR_PORT_0}\", \"127.0.0.1:${BR_PORT_1}\"]"
+fi
 cat > "$DATA_DIR/bloodbal.toml" <<EOF
 listen = "${EDGE_BIND}:${EDGE_PORT}"
 admin = "127.0.0.1:${ADMIN_PORT}"
 pseudonym = "bloodmist-edge"
+trusted_proxies = ["127.0.0.1/32", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
 [limits]
 max_body_bytes = 262144
@@ -247,7 +261,7 @@ backends = ["127.0.0.1:${B4_GW_PORT}"]
 [[pools]]
 name = "bloodrow"
 balance = "round_robin"
-backends = ["127.0.0.1:${BR_PORT_0}", "127.0.0.1:${BR_PORT_1}"]
+backends = ${BLOODROW_POOL_BACKENDS}
 
 [[pools]]
 name = "bloodpact"
@@ -265,7 +279,75 @@ backends = ["127.0.0.1:${RT_PORT}"]
 EOF
 fi
 
-cat >> "$DATA_DIR/bloodbal.toml" <<EOF
+if [ "$DEMO_MODE" = "1" ]; then
+    # Public demo route hardening:
+    # - Expose read/scrub/health telemetry while blocking destructive admin/storage mutation paths
+    #   (longest-prefix fallback to `petard` returns a clean 404).
+    # - Internal `petard` microVMs still have full read/write access to b4 & br0 on 127.0.0.1.
+    cat >> "$DATA_DIR/bloodbal.toml" <<EOF
+
+[[routes]]
+host = ""
+path_prefix = "/r2/_b4/decommission"
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/r2/_b4/nodes"
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/r2/vm-bucket"
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/r2/bloodrow-snapshots"
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/r2"
+pool = "b4"
+strip_prefix = true
+
+[[routes]]
+host = ""
+path_prefix = "/sql/databases"
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/sql"
+pool = "bloodrow"
+strip_prefix = true
+
+[[routes]]
+host = ""
+path_prefix = "/client/v4/accounts/local/d1/database/demo"
+pool = "bloodrow"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/consensus/v1"
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/consensus"
+pool = "bloodpact"
+strip_prefix = true
+EOF
+else
+    cat >> "$DATA_DIR/bloodbal.toml" <<EOF
 
 [[routes]]
 host = ""
@@ -291,9 +373,16 @@ path_prefix = "/consensus"
 pool = "bloodpact"
 strip_prefix = true
 EOF
+fi
 
 if [ "$HAS_REALTIME" = "1" ]; then
     cat >> "$DATA_DIR/bloodbal.toml" <<EOF
+
+[[routes]]
+host = ""
+path_prefix = "/metrics"
+pool = "realtime"
+strip_prefix = false
 
 [[routes]]
 host = ""
@@ -391,7 +480,7 @@ curl -sS --max-time 5 -X POST "http://127.0.0.1:${BR_PORT_0}/client/v4/accounts/
     -H "Content-Type: application/json" \
     -d '{"sql":"INSERT OR IGNORE INTO edge_items (id, name, component, region) VALUES (1, '\''bloodmist'\'', '\''edge-host'\'', '\''CLUSTER'\''), (2, '\''petard'\'', '\''microvm'\'', '\''CLUSTER'\''), (3, '\''bloodrow'\'', '\''sqlite-d1'\'', '\''CLUSTER'\'')","params":[]}' >/dev/null 2>&1 || true
 # Catch up both bloodrow nodes via b4 PITR snapshot + bloodpact BLRF WAL-frame replication
-curl -sS --max-time 5 -X POST "http://127.0.0.1:${BR_PORT_0}/v1/databases/demo/snapshot" >/dev/null 2>&1 || true
+curl -sS --max-time 5 -X POST "http://127.0.0.1:${BR_PORT_0}/v1/databases/demo/snapshots" -H "Content-Type: application/json" -d '{}' >/dev/null 2>&1 || true
 for brp in "$BR_PORT_0" "$BR_PORT_1"; do
     curl -sS --max-time 5 -X POST "http://127.0.0.1:${brp}/v1/databases/demo/query" \
         -H "Content-Type: application/json" \
@@ -436,9 +525,16 @@ if [ "$SMOKE_MODE" = "1" ]; then
     step_check "D1 seeded demo query" curl -sS --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/client/v4/accounts/local/d1/database/demo/query" \
         -H "Content-Type: application/json" -d '{"sql":"SELECT id, name FROM edge_items ORDER BY id","params":[]}' | grep -q '"bloodmist"'
     if [ "$HAS_REALTIME" = "1" ]; then
+        step_check "Prometheus /metrics (distributed)" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/metrics" | grep -q 'bloodmist_h2_connections_total'
         step_check "Durable Object /do/counter/lobby/inc" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/do/counter/lobby/inc" -d '{"delta":1}' | grep -q '"count":1'
         step_check "Durable Object /v1/do/stats" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/v1/do/stats" | grep -q '"actors_active":1'
         step_check "HTTP/2 h2c /v1/tls/stats (AWS-LC + H2)" curl -sf --max-time 5 --http2-prior-knowledge "http://127.0.0.1:${EDGE_PORT}/v1/tls/stats" | grep -q '"crypto_backend":"blood-crypto-awslc"'
+    fi
+    step_check "X-Forwarded-Proto: https preserved for cloudflared" curl -sf --max-time 5 -H "X-Forwarded-Proto: https" "http://127.0.0.1:${EDGE_PORT}/edge/ping" | grep -q '"origin":"https://'
+    if [ "$DEMO_MODE" = "1" ]; then
+        step_check "demo guard: /r2/_b4/decommission blocked (404/405)" sh -c 'c="$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:'"${EDGE_PORT}"'/r2/_b4/decommission?addr=127.0.0.1:1")"; echo "http=$c"; test "$c" = "404" -o "$c" = "405"'
+        step_check "demo guard: /consensus/v1/* blocked (404/405)" sh -c 'c="$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://127.0.0.1:'"${EDGE_PORT}"'/consensus/v1/kv/pwn" -d "x")"; echo "http=$c"; test "$c" = "404" -o "$c" = "405"'
+        step_check "demo guard: D1 DROP TABLE blocked (403 readonly)" sh -c 'c="$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{\"sql\":\"DROP TABLE edge_items\",\"params\":[]}" "http://127.0.0.1:'"${EDGE_PORT}"'/client/v4/accounts/local/d1/database/demo/query")"; echo "http=$c"; test "$c" = "403"'
     fi
     step_check "HTTP/2 h2c edge /health (bloodbal H2)" curl -sS -i --max-time 5 --http2-prior-knowledge "http://127.0.0.1:${EDGE_PORT}/health" | grep -q 'HTTP/2 200'
     echo "[PASS] All distributed Bloodmist processes (3x bloodpact + 6x b4 4+2 RS + b4 gw + 2x bloodrow + bloodkey + petard + realtime DO + bloodbal) verified end-to-end!"

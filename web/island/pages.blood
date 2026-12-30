@@ -1,0 +1,169 @@
+/// Shared `blood-web` page layouts used by BOTH `bloodmist_site` (static `target/dist/`)
+/// and `edge_router` (live dynamic SSR Worker inside Petard HVF/KVM) so they never drift.
+namespace console_island
+
+pub const STACK_VERSION: str = "0.5.16"
+pub const SITE_DESC: str = "Cloudflare-in-a-box in 100% pure Blood: HTTP/2, AWS-LC TLS 1.3 & Ed25519 Peer mTLS, HVF/KVM microVMs, Valkey KV, 4+2 RS R2/S3, serverless SQLite/D1, VSR consensus, and Durable Objects."
+
+pub fn draw_brand_mark(mut v: web.View<web.NoMsg>) {
+    v.svg("0 0 32 32") { v =>
+        v.class("wordmark__icon")
+        v.aria_hidden()
+        v.svg_rect { v =>
+            v.attr("x", "3"); v.attr("y", "3"); v.attr("width", "26"); v.attr("height", "26"); v.attr("rx", "6")
+            v.attr("fill", "none"); v.attr("stroke", "currentColor"); v.attr("stroke-width", "2.5")
+        }
+        v.svg_rect { v =>
+            v.attr("x", "11"); v.attr("y", "11"); v.attr("width", "10"); v.attr("height", "10"); v.attr("rx", "2")
+            v.attr("fill", "#e11d48")
+        }
+    }
+}
+
+pub fn draw_header(with_theme: bool, mut v: web.View<web.NoMsg>) {
+    v.header { v =>
+        v.class("header")
+        v.a("/") { v =>
+            v.class("wordmark")
+            draw_brand_mark(mut v)
+            v.span { v => v.text("bloodmist") }
+        }
+        v.nav { v =>
+            v.class("nav")
+            v.a("/") { v => v.text("Console") }
+            v.a("/about/") { v => v.text("Architecture (0 B JS)") }
+            v.a("/edge/ping") { v => v.text("/edge/ping") }
+            v.a("/v1/apps") { v => v.text("/v1/apps") }
+            if with_theme {
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("nav__btn")
+                    v.client_theme_toggle()
+                    v.text("Theme")
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_footer(mut v: web.View<web.NoMsg>) {
+    v.footer { v =>
+        v.class("footer")
+        v.span { v => v.text("Bloodmist v${STACK_VERSION} — Pure-Blood Edge Workers Stack · MIT License") }
+        v.div { v =>
+            v.class("footer__links")
+            v.a("https://github.com/mcroydon/bloodbal") { v => v.text("bloodbal") }
+            v.a("https://github.com/mcroydon/petard") { v => v.text("petard") }
+            v.a("https://github.com/mcroydon/bloodkey") { v => v.text("bloodkey") }
+            v.a("https://github.com/mcroydon/b4") { v => v.text("b4") }
+            v.a("https://github.com/mcroydon/bloodrow") { v => v.text("bloodrow") }
+            v.a("https://github.com/mcroydon/bloodpact") { v => v.text("bloodpact") }
+            v.a("https://github.com/anomalyco/blood-web") { v => v.text("blood-web") }
+        }
+    }
+}
+
+priv fn draw_layer_card(tag: str, title: str, desc: str, mut v: web.View<web.NoMsg>) {
+    v.div { v =>
+        v.class("card")
+        v.span { v => v.class("card__tag"); v.text(tag) }
+        v.h3 { v => v.class("card__title"); v.text(title) }
+        v.p { v => v.class("card__desc"); v.text(desc) }
+    }
+}
+
+priv fn draw_curl_row(label: str, cmd: str, mut v: web.View<web.NoMsg>) {
+    v.div { v =>
+        v.class("cmd-row")
+        v.span { v => v.class("cmd-row__lbl"); v.text(label) }
+        v.div { v =>
+            v.class("cmd-box")
+            v.code { v => v.text(cmd) }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("cmd-box__copy")
+                v.client_copy(cmd, "Copied")
+                v.text("Copy")
+            }
+        }
+    }
+}
+
+pub fn draw_home_body(origin: str, island_src: str, live_ssr: bool, mut v: web.View<web.NoMsg>) {
+    let eyebrow = if live_ssr {
+        "PURE-BLOOD CLOUDFLARE WORKERS STACK · LIVE SSR"
+    } else {
+        "PURE-BLOOD CLOUDFLARE WORKERS STACK"
+    }
+    let console_sub = "Serving on ${origin} — every button fires a real edge request into Petard hardware microVMs, Durable Objects, b4 4+2 RS storage, bloodrow SQLite/D1, and bloodpact consensus."
+    v.main_el { v =>
+        v.class("page")
+        draw_header(true, mut v)
+
+        v.section { v =>
+            v.class("hero")
+            v.span { v => v.class("eyebrow"); v.text(eyebrow) }
+            v.h1 { v => v.text("Aerosolized edge compute in 100% Blood.") }
+            v.p { v =>
+                v.text("Cloudflare-in-a-box in 100% pure Blood with statically-linked AWS-LC TLS 1.3 & Ed25519 Peer mTLS and end-to-end HTTP/2: bloodbal (multiplexed H2 edge proxy), petard (sub-ms HVF/KVM microVMs with WASI Preview 1 & dirty-page snapshots), bloodkey (Valkey KV & Streams), b4 (4+2 RS R2/S3), bloodrow (serverless SQLite 3 + D1 compat), bloodpact (VSR+PAR consensus), Durable Objects/WS/SSE, and blood-web (SSR + zero-import WASM islands).")
+            }
+        }
+
+        v.section { v =>
+            v.class("panel")
+            v.h2 { v => v.text("Live Edge Console (blood-web wasm32 island)") }
+            v.p { v => v.class("muted"); v.text(console_sub) }
+            v.island_of<web.NoMsg, State, Msg>(
+                web.IslandSpec { name: "edge-console", src: island_src.clone(), trigger: .Load, state: "" },
+                State.initial,
+                draw,
+            )
+        }
+
+        v.section { v =>
+            v.class("grid")
+            draw_layer_card("EDGE · HTTP/2 + TLS 1.3", "bloodbal", "CVE-hardened HTTP/1.1 & multiplexed HTTP/2 (h2 ALPN + h2c) reverse proxy over statically-linked AWS-LC TLS 1.3 with O(1) rate limiting and OpenTelemetry.", mut v)
+            draw_layer_card("COMPUTE · HVF/KVM", "petard", "Sub-millisecond OS-less microVMs (9 us P50 via dirty-page incremental snapshots) running WASI Preview 1, Blood-Wasm, Lua, and native C.", mut v)
+            draw_layer_card("KV · STREAMS", "bloodkey", "Valkey 8.1-compatible KV & Streams store with BKDB disk persistence, Sentinel HA, and per-worker namespace isolation.", mut v)
+            draw_layer_card("OBJECT · 4+2 RS", "b4", "S3/R2-compatible object store with AWS-LC SigV4, HTTP/2, 4 MiB Cauchy Reed-Solomon striping, continuous bit-rot scrubbing, and Ed25519 Peer mTLS 1.3.", mut v)
+            draw_layer_card("SQL · D1 COMPAT", "bloodrow", "Pure-Blood serverless SQLite 3 engine with HTTP/2, WAL-frame replication, per-tenant disk/timeout quotas, Ed25519 Peer mTLS, and Cloudflare D1 v4 REST.", mut v)
+            draw_layer_card("CONSENSUS · VSR", "bloodpact", "Multi-VSR + PAR consensus & SWIM+Lifeguard membership providing Jepsen-verified linearizable KV/CAS coordination over AWS-LC Ed25519 Peer mTLS 1.3.", mut v)
+            draw_layer_card("WEB · WASM", "blood-web", "Live SSR HTML + zero-JS Tier 0 pages + zero-import wasm32 interactive islands and edge routing with zero user-written JavaScript.", mut v)
+        }
+
+        v.section { v =>
+            v.class("panel")
+            v.h2 { v => v.text("Try the Edge Services from CLI") }
+            draw_curl_row("Lua MicroVM Playground (0-cap)", "curl -X POST -d 'print(\"hi \" .. (6*7))' ${origin}/v1/apps/lua_playground/run", mut v)
+            draw_curl_row("Blood-Wasm Counter (KV)", "curl -X POST ${origin}/api/counter", mut v)
+            draw_curl_row("URL Shortener (201 -> 302)", "curl -X POST -d 'blood=https://blood-lang.org' ${origin}/go && curl -i ${origin}/go/blood", mut v)
+            draw_curl_row("Lua MicroVM (KV + R2 + SQL)", "curl -X POST -d 'edge-test' '${origin}/api/lua?storage=1'", mut v)
+            draw_curl_row("Native SHA-256 MicroVM", "curl -X POST -d 'bloodmist' ${origin}/api/sha256", mut v)
+            draw_curl_row("Cloudflare D1 v4 SQL Query", "curl -X POST -H 'Content-Type: application/json' -d '{\"sql\":\"SELECT * FROM edge_items\",\"params\":[]}' ${origin}/client/v4/accounts/local/d1/database/demo/query", mut v)
+            draw_curl_row("Durable Object + Live SSE", "curl -N ${origin}/do/counter/lobby/events", mut v)
+            draw_curl_row("HTTP/2 + AWS-LC & Prometheus", "curl ${origin}/v1/tls/stats && curl ${origin}/metrics", mut v)
+        }
+
+        draw_footer(mut v)
+    }
+}
+
+pub fn draw_about_body(mut v: web.View<web.NoMsg>) {
+    v.main_el { v =>
+        v.class("page")
+        draw_header(false, mut v)
+        v.article { v =>
+            v.class("prose")
+            v.span { v => v.class("eyebrow"); v.text("TIER 0 STATIC PAGE · 0 B JS · 0 B WASM") }
+            v.h1 { v => v.text("How Bloodmist Works") }
+            v.p { v => v.text("This page ships zero bytes of JavaScript and zero bytes of WebAssembly — yet it is served directly by a zero-import blood-web Worker running inside a hardware-isolated Petard microVM behind bloodbal.") }
+            v.h2 { v => v.text("Request Flow (Single-Binary Direct or 14-Process Ed25519 Peer mTLS Cluster)") }
+            v.pre { v =>
+                v.class("console__output")
+                v.code { v => v.text("Browser / curl (HTTP/2 h2/h2c or HTTP/1.1 over statically-linked AWS-LC TLS 1.3)\n  -> bloodbal v0.4.5 (multiplexed H2 edge proxy, O(1) rate limiting, OTEL)\n  -> petard v0.3.12 (Apple Silicon HVF / Linux KVM microVM pool, 9 us dirty-page restore)\n       ├── /               -> edge_router.wasm  (live blood-web SSR + hashed dist/)\n       ├── /api/counter    -> api_counter.wasm  (Blood-to-Wasm + bloodkey KV)\n       ├── /go/*           -> shortener.wasm    (Blood-to-Wasm 201/302 + bloodkey KV)\n       ├── /api/lua        -> hello.lua         (Lua microVM + KV/R2/SQL hypercalls)\n       ├── /api/playground -> lua_guest.bin     (0-cap sandboxed Lua microVM, 50ms cap)\n       └── /api/sha256     -> sha256.bin        (Bare-metal native C microVM)\n  -> State & Consensus (AWS-LC Ed25519 Peer mTLS 1.3 + HTTP/2)\n       ├── bloodkey v0.9.4  (Valkey KV & Streams + BKDB persistence)\n       ├── b4 v0.3.6        (6-node 4+2 Cauchy RS S3/R2 + BLAKE3 scrubber)\n       ├── bloodrow v0.3.7  (Serverless SQLite 3 + D1 v4 + WAL-frame replication)\n       ├── bloodpact v0.3.5 (3-node VSR+PAR linearizable consensus quorum)\n       └── bloodmist v0.5.16 (Durable Objects + RFC 6455 WebSockets + SSE)") }
+            }
+            v.p { v => v.a("/") { v => v.text("<- Back to Live Edge Console") } }
+        }
+        draw_footer(mut v)
+    }
+}

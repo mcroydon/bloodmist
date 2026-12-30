@@ -70,7 +70,7 @@ pub fn State.initial(_init: str) -> State {
     State {
         active_service: "ready"
         status_line: "Click any microservice, storage, consensus, or telemetry control below."
-        response_body: "{\"stack\":\"bloodmist v0.5.14 (Blood 0.0.28 + AWS-LC TLS 1.3): bloodbal v0.4.4 + petard v0.3.12 + bloodkey v0.9.4 + b4 v0.3.5 + bloodrow v0.3.6 + bloodpact v0.3.4 + Durable Objects/WS/SSE\"}"
+        response_body: "{\"stack\":\"bloodmist v0.5.16 (Blood 0.0.28 + AWS-LC TLS 1.3/Crypto + HTTP/2): bloodbal v0.4.5 + petard v0.3.12 + bloodkey v0.9.4 + b4 v0.3.6 + bloodrow v0.3.7 + bloodpact v0.3.5 + Ed25519 Peer mTLS + Durable Objects/WS/SSE\"}"
         calls_made: 0u64
         next_req_id: REQ_ACTION_BASE
         pending_req: 0u32
@@ -207,7 +207,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .HitKvStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodkey KV & BKDB persistence", method: "GET", url: "/v1/kv/stats", body: "" })
         .HitTriggers => dispatch_req(mut s, mut cmds, ReqSpec { label: "cron, streams & rate limiting", method: "GET", url: "/v1/triggers/stats", body: "" })
         .HitLogs => dispatch_req(mut s, mut cmds, ReqSpec { label: "live microVM execution log ring", method: "GET", url: "/v1/logs?limit=12", body: "" })
-        .HitTlsStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "native TLS 1.3 (pkg/tls)", method: "GET", url: "/v1/tls/stats", body: "" })
+        .HitTlsStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "AWS-LC TLS 1.3, Crypto & HTTP/2", method: "GET", url: "/v1/tls/stats", body: "" })
         .RefreshMetrics => dispatch_req(mut s, mut cmds, ReqSpec { label: "petard cluster telemetry", method: "GET", url: "/v1/metrics", body: "" })
     }
     true
@@ -346,7 +346,7 @@ priv fn draw_actions(mut v: web.View<Msg>) {
         action_btn(.HitKvStats, "btn", "GET /v1/kv/stats (KV/BKDB)", mut v)
         action_btn(.HitTriggers, "btn", "GET /v1/triggers/stats", mut v)
         action_btn(.HitLogs, "btn", "GET /v1/logs (Live Ring)", mut v)
-        action_btn(.HitTlsStats, "btn", "GET /v1/tls/stats (TLS 1.3)", mut v)
+        action_btn(.HitTlsStats, "btn", "GET /v1/tls/stats (TLS/H2)", mut v)
         action_btn(.RefreshMetrics, "btn", "GET /v1/metrics", mut v)
     }
 }
