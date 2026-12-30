@@ -36,7 +36,7 @@ write_files:
       Environment=BASE_PORT=8080
       Environment=DATA_DIR=/run/bloodmist-data/cluster
       Environment=PETARD_WORKERS=4
-      ExecStart=/opt/blood/bloodmist/deploy/cluster-up.sh
+      ExecStart=/opt/blood/bloodmist/deploy/cluster-up.sh --download-releases
       Restart=on-failure
       RestartSec=5
       LimitNOFILE=65536
@@ -82,18 +82,16 @@ runcmd:
   - |
     su - bloodmist -c '
       set -euo pipefail
+      cd /opt/blood
+      git clone --depth 1 --branch v0.3.10 https://github.com/mcroydon/petard.git
+      git clone --depth 1 https://github.com/mcroydon/bloodmist.git
+      (cd petard && chmod +x scripts/build_guests.sh && ./scripts/build_guests.sh)
+      chmod +x bloodmist/deploy/download-releases.sh bloodmist/deploy/cluster-up.sh bloodmist/deploy/gen-mtls-certs.sh
+      # Fetch SHA256-verified prebuilt release binaries for all 6 backend services (zero Blood compiler needed for backends!)
+      bloodmist/deploy/download-releases.sh /opt/blood/bloodmist/target/cluster-bins
+      # Build Wasm workers & island bundle if not pre-fetched
       curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/main/install.sh | sh -s -- --version 0.0.26
       export PATH="$HOME/.blood/bin:$PATH"
-      cd /opt/blood
-      for repo in bloodbal bloodkey petard bloodpact b4 bloodrow bloodmist; do
-        git clone --depth 1 "https://github.com/mcroydon/${repo}.git"
-      done
-      (cd bloodbal  && blood pkg fetch && blood build bloodbal.main --opt 3 --lto thin -o target/bloodbal)
-      (cd bloodkey  && blood pkg fetch && blood build bloodkey.main --opt 3 --lto thin -o target/bloodkey)
-      (cd petard    && blood pkg fetch && blood build petard_cli.main --opt 3 --lto thin -o target/petard && ./scripts/build_guests.sh)
-      (cd bloodpact && blood pkg fetch && blood build bloodpact.main --opt 3 --lto thin -o target/bloodpact)
-      (cd b4        && blood pkg fetch && blood build b4.main --opt 3 --lto thin -o target/b4)
-      (cd bloodrow  && blood pkg fetch && blood build bloodrow.main --opt 3 --lto thin -o target/bloodrow)
       (cd bloodmist && ./scripts/build.sh)
     '
   - systemctl daemon-reload

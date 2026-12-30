@@ -8,27 +8,44 @@
 #   - 1x bloodbal front-door reverse proxy routing /, /r2/*, /sql/*, and /client/v4/*
 #
 # Usage:
-#   ./deploy/cluster-up.sh [--smoke]
+#   ./deploy/cluster-up.sh [--download-releases] [--smoke]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SMOKE_MODE=0
-if [ "${1:-}" = "--smoke" ]; then
-    SMOKE_MODE=1
-fi
+DOWNLOAD_RELEASES=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --smoke) SMOKE_MODE=1 ;;
+        --download-releases) DOWNLOAD_RELEASES=1 ;;
+        *) echo "usage: $0 [--download-releases] [--smoke]" >&2; exit 2 ;;
+    esac
+    shift
+done
 
-BLOODKEY_BIN="${BLOODKEY_BIN:-$ROOT/../bloodkey/target/bloodkey}"
-PETARD_BIN="${PETARD_BIN:-$ROOT/../petard/target/petard}"
-BLOODBAL_BIN="${BLOODBAL_BIN:-$ROOT/../bloodbal/target/bloodbal}"
-B4_BIN="${B4_BIN:-$ROOT/../b4/target/b4}"
-BLOODROW_BIN="${BLOODROW_BIN:-$ROOT/../bloodrow/target/bloodrow}"
-BLOODPACT_BIN="${BLOODPACT_BIN:-$ROOT/../bloodpact/target/bloodpact}"
+if [ "$DOWNLOAD_RELEASES" = "1" ]; then
+    CLUSTER_BIN_DIR="${CLUSTER_BIN_DIR:-$ROOT/target/cluster-bins}"
+    bash "$ROOT/deploy/download-releases.sh" "$CLUSTER_BIN_DIR"
+    BLOODKEY_BIN="${BLOODKEY_BIN:-$CLUSTER_BIN_DIR/bloodkey}"
+    PETARD_BIN="${PETARD_BIN:-$CLUSTER_BIN_DIR/petard}"
+    BLOODBAL_BIN="${BLOODBAL_BIN:-$CLUSTER_BIN_DIR/bloodbal}"
+    B4_BIN="${B4_BIN:-$CLUSTER_BIN_DIR/b4}"
+    BLOODROW_BIN="${BLOODROW_BIN:-$CLUSTER_BIN_DIR/bloodrow}"
+    BLOODPACT_BIN="${BLOODPACT_BIN:-$CLUSTER_BIN_DIR/bloodpact}"
+else
+    BLOODKEY_BIN="${BLOODKEY_BIN:-$ROOT/../bloodkey/target/bloodkey}"
+    PETARD_BIN="${PETARD_BIN:-$ROOT/../petard/target/petard}"
+    BLOODBAL_BIN="${BLOODBAL_BIN:-$ROOT/../bloodbal/target/bloodbal}"
+    B4_BIN="${B4_BIN:-$ROOT/../b4/target/b4}"
+    BLOODROW_BIN="${BLOODROW_BIN:-$ROOT/../bloodrow/target/bloodrow}"
+    BLOODPACT_BIN="${BLOODPACT_BIN:-$ROOT/../bloodpact/target/bloodpact}"
+fi
 
 for bin in "$BLOODKEY_BIN" "$PETARD_BIN" "$BLOODBAL_BIN" "$B4_BIN" "$BLOODROW_BIN" "$BLOODPACT_BIN"; do
     if [ ! -x "$bin" ]; then
-        echo "error: missing executable $bin" >&2
+        echo "error: missing executable $bin (pass --download-releases to fetch prebuilt GitHub Release binaries)" >&2
         exit 1
     fi
 done
@@ -127,6 +144,7 @@ mkdir -p "$DATA_DIR/b4gw"
     --peer-cert "$CERT_DIR/node.crt" \
     --peer-key "$CERT_DIR/node.key" \
     --peer-sni "localhost" \
+    --meta-sqlite \
     --anon > "$DATA_DIR/logs/b4gw.log" 2>&1 &
 PIDS+=($!)
 
@@ -236,7 +254,12 @@ if [ "$SMOKE_MODE" = "1" ]; then
         echo "  [ok] ${label}: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-120)" >&2
         printf '%s' "$out"
     }
-    step_check "bloodpact /health" curl -sS --max-time 5 "http://127.0.0.1:${BP_HTTP_BASE}/health" | grep -q '"is_primary"'
+    BP_HEALTH="$(step_check "bloodpact /health" curl -sS --max-time 5 "http://127.0.0.1:${BP_HTTP_BASE}/health")"
+    printf '%s' "$BP_HEALTH" | grep -q '"is_primary"'
+    BP_PRIMARY="$(printf '%s' "$BP_HEALTH" | sed -n 's/.*"primary":\([0-9]*\).*/\1/p')"
+    BP_PRIMARY="${BP_PRIMARY:-0}"
+    step_check "bloodpact POST /v1/txn (node ${BP_PRIMARY})" curl -sf --max-time 5 -X POST "http://127.0.0.1:$((BP_HTTP_BASE + BP_PRIMARY))/v1/txn" \
+        -H "Content-Type: application/json" -d '{"ops":[["append","smoke:k",7],["r","smoke:k"]]}' | grep -q '"ok":true'
     step_check "b4 PUT bucket" curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/vm-bucket" >/dev/null || true
     step_check "edge /health" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/health" | grep -q '"ok":true'
     step_check "wasm /api/counter (bloodkey)" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/api/counter" | grep -q '"count":1'

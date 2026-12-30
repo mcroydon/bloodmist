@@ -14,11 +14,21 @@ Run the full **14-process Peer mTLS 1.3 distributed cluster** locally or deploy 
 ## 1. Local Multi-Node Launch & End-to-End Smoke Test
 
 ```sh
-# Automated end-to-end smoke check (starts all 14 processes, verifies KV + R2 + SQL + D1 + Lua + SHA-256, cleans up)
+# Automated end-to-end smoke check using SHA256-verified GitHub Release binaries
+# (starts all 14 processes, verifies bloodpact txn + b4 --meta-sqlite + KV + R2 + SQL + D1 + Lua + SHA-256, cleans up)
+./deploy/cluster-up.sh --download-releases --smoke
+
+# Or use locally built sibling binaries (../bloodbal, ../petard, ../bloodkey, ../b4, ../bloodpact, ../bloodrow)
 ./deploy/cluster-up.sh --smoke
 
 # Or keep the live 14-process cluster running on http://127.0.0.1:18080/
-./deploy/cluster-up.sh
+./deploy/cluster-up.sh --download-releases
+```
+
+For single-binary public demos, pass `--demo-mode` to enforce safe public guardrails (256 KiB request body cap, 120 RPM default rate limit, 8 MiB SQLite DB quota, 2s SQL query timeout, and live deploy disabled unless `--admin-token` is set):
+
+```sh
+./target/bloodmist --config config/workers.toml --port 8080 --d1-compat --demo-mode
 ```
 
 ## 2. Live Public Demo on Hetzner Cloud (Nested KVM) or Bare Metal

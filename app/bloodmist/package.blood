@@ -8,7 +8,7 @@
 ///   - `bloodrow` (`pkg/engine` -> `rowstore`): in-process pure-Blood SQLite 3 database engine (zero sockets!)
 Package {
     name: "bloodmist"
-    version: "0.5.10"
+    version: "0.5.11"
     src: "."
     entry: "bloodmist.main"
     deps: [
@@ -53,7 +53,7 @@ Package {
             name: "abi"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "931facce21aea4bf656495f4842af55051b1df9a"
+                rev: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
                 path: "pkg/abi"
             }
         }
@@ -61,7 +61,7 @@ Package {
             name: "policy"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "931facce21aea4bf656495f4842af55051b1df9a"
+                rev: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
                 path: "pkg/policy"
             }
         }
@@ -69,7 +69,7 @@ Package {
             name: "hv"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "931facce21aea4bf656495f4842af55051b1df9a"
+                rev: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
                 path: "pkg/hv"
             }
             allow_ffi: true
@@ -78,7 +78,7 @@ Package {
             name: "daemon"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "931facce21aea4bf656495f4842af55051b1df9a"
+                rev: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
                 path: "pkg/daemon"
             }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
@@ -88,7 +88,7 @@ Package {
             name: "s3xml"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
+                rev: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
                 path: "pkg/s3xml"
             }
             caps: []
@@ -97,7 +97,7 @@ Package {
             name: "chunk"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
+                rev: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
                 path: "pkg/chunk"
             }
             caps: [.Clock, .Fs, .Net, .Random]
@@ -106,19 +106,19 @@ Package {
             name: "meta"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
+                rev: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
                 path: "pkg/meta"
             }
-            caps: [.Clock, .Fs, .Net, .Random]
+            caps: [.Clock, .Fs, .Net, .Random, .Stdio]
         }
         Dep {
             name: "engine"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
+                rev: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
                 path: "pkg/engine"
             }
-            caps: [.Clock, .Fs, .Net, .Random]
+            caps: [.Clock, .Fs, .Net, .Random, .Stdio]
         }
         Dep {
             name: "rowproto"

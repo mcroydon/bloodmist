@@ -4,8 +4,8 @@ Lock {
       name: "abi"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.6"
-      commit: "931facce21aea4bf656495f4842af55051b1df9a"
-      hash: "blake3:61e2ca1285cc59a91c2e4a2ffbe536f198d0b3b727cc83ab55f378230bc7029d"
+      commit: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
+      hash: "blake3:bd07f8f0d6c8090eec326985a719e35e403d9ff78f3918294b7ce6ad85779c16"
       path: "pkg/abi"
     }
     LockedDep {
@@ -22,7 +22,7 @@ Lock {
       name: "chunk"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.3.1"
-      commit: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
+      commit: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
       hash: "blake3:19a8a624eed33890ce739f407c6bbaa4e0a33a3aad475b55b82f94345880ee1c"
       path: "pkg/chunk"
       deps: ["rs", "tls"]
@@ -32,7 +32,7 @@ Lock {
       name: "daemon"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.6"
-      commit: "931facce21aea4bf656495f4842af55051b1df9a"
+      commit: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
       hash: "blake3:32d00b3c8da2517a631ec0cbb67fb615b774c91936d9cf0c5fbd2690a92cd0a3"
       path: "pkg/daemon"
       deps: ["abi", "hv", "kvclient", "loader", "petard", "policy", "snapshot"]
@@ -60,12 +60,12 @@ Lock {
     LockedDep {
       name: "engine"
       url: "https://github.com/mcroydon/b4.git"
-      version: "0.3.1"
-      commit: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
-      hash: "blake3:13564055dc1f2c0d604436494609ac3748f93db0cbbea27f285cebd318b6fb43"
+      version: "0.3.3"
+      commit: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
+      hash: "blake3:ef7a8b91b55bce9cce4ba1274a7e8691c2a34182ee52b6a8eb245288d8ed001e"
       path: "pkg/engine"
       deps: ["chunk", "meta", "rs", "s3xml", "sigv4"]
-      caps: [.Clock, .Fs, .Net, .Random]
+      caps: [.Clock, .Fs, .Net, .Random, .Stdio]
     }
     LockedDep {
       name: "h1"
@@ -79,8 +79,8 @@ Lock {
       name: "hv"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.6"
-      commit: "931facce21aea4bf656495f4842af55051b1df9a"
-      hash: "blake3:c4dc37c0d20ceed49baf4fc7129599fa62b8eade7423140ccdf44bed4fc5aa86"
+      commit: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
+      hash: "blake3:e45b914805d5cad2f95cc0421a6eeb4c23630bd6960bdf76805927379aebe1fc"
       path: "pkg/hv"
       deps: ["abi"]
       allow_ffi: true
@@ -89,7 +89,7 @@ Lock {
       name: "kvclient"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.3"
-      commit: "931facce21aea4bf656495f4842af55051b1df9a"
+      commit: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
       hash: "blake3:9e52fe6bb7d3b819b72489aea81010959c4ea626bc89d2451b9f0144ffe1e3fa"
       path: "pkg/kvclient"
       caps: [.Net]
@@ -98,7 +98,7 @@ Lock {
       name: "loader"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.3"
-      commit: "931facce21aea4bf656495f4842af55051b1df9a"
+      commit: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
       hash: "blake3:b47f369bebdac3e0a8ddb856e6921928a51832bf4143a0e273e4a176419e690f"
       path: "pkg/loader"
       deps: ["abi"]
@@ -115,12 +115,12 @@ Lock {
     LockedDep {
       name: "meta"
       url: "https://github.com/mcroydon/b4.git"
-      version: "0.3.1"
-      commit: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
-      hash: "blake3:c7141ad6a8b20de99a8895e36b7268c013ab54966ea7e9f615c289b8a8900fbf"
+      version: "0.3.3"
+      commit: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
+      hash: "blake3:ea9b5de4a7b129a9c2ef50b60149ab49889d25c2ca63f7299aa8b500b4a8a5d3"
       path: "pkg/meta"
-      deps: ["chunk", "rs", "s3xml"]
-      caps: [.Clock, .Fs, .Net, .Random]
+      deps: ["bsqlite", "chunk", "rs", "s3xml"]
+      caps: [.Clock, .Fs, .Net, .Random, .Stdio]
     }
     LockedDep {
       name: "otel"
@@ -147,8 +147,8 @@ Lock {
       name: "petard"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.6"
-      commit: "931facce21aea4bf656495f4842af55051b1df9a"
-      hash: "blake3:8ff6d4a354a81d8727e1671de83e9f2d1ec5c1c8a128328f4bdeafab25d772d2"
+      commit: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
+      hash: "blake3:7cf6a46ff2716719aaecbeea7b010a5e5d2c1f99ec7ee1e3ed8e1810e0a98321"
       path: "pkg/petard"
       deps: ["abi", "hv", "kvclient", "loader", "policy", "snapshot"]
       caps: [.Clock, .Net, .Random]
@@ -158,7 +158,7 @@ Lock {
       name: "policy"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.3"
-      commit: "931facce21aea4bf656495f4842af55051b1df9a"
+      commit: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
       hash: "blake3:4037be1a2ea74a87d3eefa832f48dc6335bac43b48a615a788edbea78f91da24"
       path: "pkg/policy"
       deps: ["abi"]
@@ -201,15 +201,15 @@ Lock {
       name: "rs"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
-      commit: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
-      hash: "blake3:37a6dfc8ab519e58bc8d5502f69923e205642e731c12cc46a3e73bb07c5d063e"
+      commit: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
+      hash: "blake3:fc3dcbac756da474bbd310e96ac0784916bbcda5b082df3b884c2003a7bd8db9"
       path: "pkg/rs"
     }
     LockedDep {
       name: "s3xml"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
-      commit: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
+      commit: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
       hash: "blake3:3386be517f36c933534ad8a5463da6ca7e3172e572b3e7982e34acde780fe38a"
       path: "pkg/s3xml"
     }
@@ -217,7 +217,7 @@ Lock {
       name: "sigv4"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
-      commit: "ffa785fd7aa6045f213ea0b99e7652b30c486e01"
+      commit: "101ac2a2b8552800c8e45960c43d2e9783ba9f65"
       hash: "blake3:93d6eb319e770b439d1bde61987c2062275586ee11bc495c7edb733a40eade8e"
       path: "pkg/sigv4"
     }
@@ -225,7 +225,7 @@ Lock {
       name: "snapshot"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.3"
-      commit: "931facce21aea4bf656495f4842af55051b1df9a"
+      commit: "d58d9ba5410bf088839cda22d850f2e68c4f9067"
       hash: "blake3:445ec50d37df47d3fb1f86d05fcc9b32c81d300d14afeeabe92a8370703f072d"
       path: "pkg/snapshot"
       deps: ["abi", "hv"]

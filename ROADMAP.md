@@ -48,8 +48,10 @@
 - [x] **Server-Sent Events (`text/event-stream`):** Live log tailing (`GET /v1/logs/stream?since=N`) and per-actor Durable Object subscriptions (`GET /do/<class>/<id>/events`)
 - [x] **Named single-writer Durable Objects (`/do/<class>/<id>`):** Co-located persistent `bloodrow` SQLite 3 actor state (`do_state` + `do_events`), atomic `/inc`, `/state`, `/broadcast`, `DELETE`, real-time WebSocket + SSE room fan-out, `/v1/do/stats` + Prometheus `/metrics`, Edge Console controls, and `tools/realtime_do_probe.py`
 
-## Backlog
+## v0.5.11 — Security Audit Pinning, Public Demo Guardrails & Turnkey Release-Binary Cluster CI ✅ (Current: v0.5.11)
+- [x] **Hardened compute & indexed storage pinning:** Pinned `petard v0.3.10` (SHM TOCTOU, GPA overflow, Wasm/WASI/Lua bounds audit, `SECURITY.md`, 11-probe red-team suite) and `b4 v0.3.3` (`bsqlite` B-tree metadata index `--meta-sqlite` + 12-part `s3-tests` conformance)
+- [x] **Public demo guardrails (`--demo-mode`):** Bounds HTTP body size to 256 KiB, enables default 120 RPM rate limiting, 8 MiB per-DB SQLite quota, 2s SQL query timeout, and disables unauthenticated live deploy
+- [x] **Turnkey SHA256-verified release-binary VPS deploy & CI cluster smoke (`deploy/download-releases.sh`, `deploy/cluster-up.sh --download-releases`, `deploy/cloud-init-hetzner.yml`):** Fetches and SHA256-verifies prebuilt GitHub Release binaries for all 6 backend tiers (`bloodbal`, `bloodkey`, `petard`, `bloodpact`, `b4`, `bloodrow`) and runs the full **14-process Peer mTLS 1.3 distributed cluster smoke test** (including `bloodpact POST /v1/txn` & `b4 --meta-sqlite`) on every CI run
 
-### 1. Security Audit, Storage Conformance & Public VPS Launch
-- [ ] Pre-internet hypervisor & boundary security audit (`petard` + `bloodmist`)
-- [ ] Turnkey release-binary VPS deploy & 14-process CI cluster smoke test
+## Backlog
+- [ ] Live hosted public demo deployment (`deploy/cloud-init-hetzner.yml` behind Cloudflare Tunnel / Tailscale Funnel)
