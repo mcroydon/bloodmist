@@ -50,3 +50,13 @@ name = "sha256"
 kind = "native"
 route = "/api/sha256"
 image = "../petard/target/guests/sha256.bin"
+
+# 6. Zero-Capability Sandboxed Lua MicroVM Playground (executes user POST body directly in HVF/KVM!)
+[[app]]
+name = "lua_playground"
+kind = "native"
+route = "/api/playground"
+image = "../petard/target/guests/lua_guest.bin"
+timeout_ms = 50
+max_out_kb = 16
+rate_limit_rpm = 60

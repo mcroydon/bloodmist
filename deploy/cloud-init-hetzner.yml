@@ -36,7 +36,7 @@ write_files:
       Environment=BASE_PORT=8080
       Environment=DATA_DIR=/run/bloodmist-data/cluster
       Environment=PETARD_WORKERS=4
-      ExecStart=/opt/blood/bloodmist/deploy/cluster-up.sh --download-releases
+      ExecStart=/opt/blood/bloodmist/deploy/cluster-up.sh --download-releases --demo-mode
       Restart=on-failure
       RestartSec=5
       LimitNOFILE=65536

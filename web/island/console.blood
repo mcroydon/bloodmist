@@ -1,31 +1,51 @@
 /// Bloodmist Interactive Edge Console Island (`blood-web`, zero-import `wasm32`).
 ///
-/// Hydrates server-rendered HTML in place and talks directly to the live Bloodmist
-/// microservices behind `bloodbal`:
-///   - `POST /api/counter`  (Blood-to-Wasm + `bloodkey` KV)
-///   - `POST /api/lua`      (Lua microVM + isolated `bloodkey` namespace)
-///   - `POST /api/sha256`   (Bare-metal native C microVM)
-///   - `GET  /edge/ping`    (`blood-web` zero-import Cloudflare Worker in Petard HVF/KVM)
-///   - `GET  /v1/metrics`   (Live Petard microVM pool telemetry)
+/// Hydrates server-rendered HTML in place with zero user-written JavaScript and talks to
+/// both Single-Binary Direct mode (`bloodmist --demo-mode`) and the full Distributed
+/// Peer mTLS 1.3 Cluster (`deploy/cluster-up.sh`) with 100% URL parity:
+///   - Live Shared Durable Object Counter (`GET /do/counter/lobby`, `POST /do/counter/lobby/inc`)
+///   - Zero-Capability Hardware-MicroVM Lua Playground (`POST /v1/apps/lua_playground/run`)
+///   - Polyglot Workers (`api_counter`, `lua_echo`, `sha256`, `edge_router`)
+///   - Storage & Consensus (`b4` 4+2 RS, `bloodrow` SQLite + D1 v4, `bloodpact` VSR+PAR)
+///   - Realtime & Telemetry (Durable Objects/WS/SSE, Pool/Dirty Pages, KV, Triggers, Logs, TLS)
 namespace console_island
+
+priv const REQ_HEALTH: u32 = 1u32
+priv const REQ_DO_POLL: u32 = 2u32
+priv const REQ_DO_TIMER: u32 = 3u32
+priv const REQ_PLAYGROUND: u32 = 4u32
+priv const REQ_ACTION_BASE: u32 = 100u32
+
+priv const DEFAULT_LUA: str = "local info = {\n  msg = \"hello from a real hardware microVM!\",\n  math_ok = 6 * 7,\n  tags = {\"blood\", \"petard\", \"kvm\"}\n}\nprint(json.encode(info))"
+priv const PRESET_FIB_LUA: str = "function fib(n)\n  if n <= 1 then return n end\n  return fib(n - 1) + fib(n - 2)\nend\nprint(\"fib(18) = \" .. tostring(fib(18)))"
+priv const PRESET_LOOP_LUA: str = "-- Hostile infinite loop: killed deterministically by petard v0.3.10 step-gas!\nlocal i = 0\nwhile true do\n  i = i + 1\nend"
+priv const PRESET_ESCAPE_LUA: str = "-- Hostile capability probe: clock_ns() is denied under default-deny policy!\nprint(clock_ns())"
 
 @derive(Copy, Eq, Show)
 pub enum Msg {
+    SetLuaCode
+    RunPlayground
+    PresetHello
+    PresetFib
+    PresetHostileLoop
+    PresetHostileEscape
+    ToggleLiveSync
     HitCounter
     HitLua
     HitLuaStorage
     HitSha256
     HitEdgePing
-    HitPoolStats
-    HitKvStats
-    HitR2Stats
+    HitR2Health
     HitR2Scrub
-    HitSqlStats
+    HitSqlHealth
     HitD1Query
     HitD1Raw
-    HitTriggers
+    HitConsensus
     HitDoInc
     HitDoStats
+    HitPoolStats
+    HitKvStats
+    HitTriggers
     HitLogs
     HitTlsStats
     RefreshMetrics
@@ -38,16 +58,28 @@ pub struct State {
     pub calls_made: u64
     pub next_req_id: u32
     pub pending_req: u32
+    pub lua_code: str
+    pub pg_status: str
+    pub pg_output: str
+    pub do_count: str
+    pub live_sync: bool
+    pub cluster_badge: str
 }
 
 pub fn State.initial(_init: str) -> State {
     State {
         active_service: "ready"
-        status_line: "Click any microservice or telemetry control below to execute a real hardware microVM."
-        response_body: "{\"stack\":\"bloodmist v0.5.10: bloodbal + petard + bloodkey + b4 + bloodrow + bloodpact + Durable Objects/WS/SSE\"}"
+        status_line: "Click any microservice, storage, consensus, or telemetry control below."
+        response_body: "{\"stack\":\"bloodmist v0.5.12: bloodbal + petard v0.3.10 + bloodkey + b4 v0.3.3 + bloodrow + bloodpact v0.3.2 + Durable Objects/WS/SSE\"}"
         calls_made: 0u64
-        next_req_id: 1u32
+        next_req_id: REQ_ACTION_BASE
         pending_req: 0u32
+        lua_code: DEFAULT_LUA
+        pg_status: "Zero-capability hardware microVM (50 ms watchdog · 16 KB output cap · 500K step gas)"
+        pg_output: "Click \"Run in Hardware MicroVM\" to execute Lua directly inside Petard HVF/KVM."
+        do_count: "—"
+        live_sync: true
+        cluster_badge: "connecting..."
     }
 }
 
@@ -67,25 +99,113 @@ priv fn dispatch_req(mut s: State, mut cmds: web.Cmds<Msg>, spec: ReqSpec) {
     cmds.fetch_req(rid, spec.method, spec.url, spec.body)
 }
 
-pub fn init(_s: State, _cmds: web.Cmds<Msg>) {}
+/// Extracts an integer or quoted string field value from flat JSON without pulling a full parser into wasm32.
+priv fn json_field_digits(raw: str, needle: str) -> str {
+    let rb = std.bytes.of_str(raw)
+    let nb = std.bytes.of_str(needle)
+    if nb.len() == 0u64 || rb.len() < nb.len() { return "" }
+    let lim = rb.len() - nb.len()
+    for i in 0u64..(lim + 1u64) {
+        let matched = for j in 0u64..nb.len() {
+            if rb[i + j] != nb[j] { break false }
+        } else {
+            true
+        }
+        if matched {
+            let p = i + nb.len()
+            while p < rb.len() && (rb[p] == 32u8 || rb[p] == 9u8) { p = p + 1u64 }
+            let start = p
+            if p < rb.len() && rb[p] == 45u8 { p = p + 1u64 }
+            while p < rb.len() && rb[p] >= 48u8 && rb[p] <= 57u8 { p = p + 1u64 }
+            if p > start {
+                return std.text.from_utf8_lossy(rb[start..p])
+            }
+            return ""
+        }
+    }
+    ""
+}
 
-pub fn on(mut s: State, move msg: Msg, _ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+priv fn json_field_str(raw: str, needle: str) -> str {
+    let rb = std.bytes.of_str(raw)
+    let nb = std.bytes.of_str(needle)
+    if nb.len() == 0u64 || rb.len() < nb.len() { return "" }
+    let lim = rb.len() - nb.len()
+    for i in 0u64..(lim + 1u64) {
+        let matched = for j in 0u64..nb.len() {
+            if rb[i + j] != nb[j] { break false }
+        } else {
+            true
+        }
+        if matched {
+            let p = i + nb.len()
+            while p < rb.len() && (rb[p] == 32u8 || rb[p] == 9u8) { p = p + 1u64 }
+            if p < rb.len() && rb[p] == 34u8 {
+                p = p + 1u64
+                let start = p
+                while p < rb.len() && rb[p] != 34u8 { p = p + 1u64 }
+                return std.text.from_utf8_lossy(rb[start..p])
+            }
+            return ""
+        }
+    }
+    ""
+}
+
+pub fn init(_s: State, mut cmds: web.Cmds<Msg>) {
+    cmds.fetch_req(REQ_HEALTH, "GET", "/health", "")
+    cmds.fetch_req(REQ_DO_POLL, "GET", "/do/counter/lobby", "")
+    cmds.timeout(REQ_DO_TIMER, 3000u32)
+}
+
+pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
     match msg {
+        .SetLuaCode => {
+            s.lua_code = ev.value.clone()
+        }
+        .PresetHello => {
+            s.lua_code = DEFAULT_LUA
+            s.pg_status = "Loaded preset: Hello + JSON stdlib"
+        }
+        .PresetFib => {
+            s.lua_code = PRESET_FIB_LUA
+            s.pg_status = "Loaded preset: Recursive Fibonacci(18)"
+        }
+        .PresetHostileLoop => {
+            s.lua_code = PRESET_LOOP_LUA
+            s.pg_status = "Loaded hostile preset: Infinite loop (step-gas & watchdog kill)"
+        }
+        .PresetHostileEscape => {
+            s.lua_code = PRESET_ESCAPE_LUA
+            s.pg_status = "Loaded hostile preset: Unauthorized hostcall (default-deny kill)"
+        }
+        .RunPlayground => {
+            s.pg_status = "Booting/restoring zero-capability Lua hardware microVM..."
+            cmds.fetch_req(REQ_PLAYGROUND, "POST", "/v1/apps/lua_playground/run", s.lua_code)
+        }
+        .ToggleLiveSync => {
+            s.live_sync = !s.live_sync
+            if s.live_sync {
+                cmds.fetch_req(REQ_DO_POLL, "GET", "/do/counter/lobby", "")
+                cmds.timeout(REQ_DO_TIMER, 3000u32)
+            }
+        }
         .HitCounter => dispatch_req(mut s, mut cmds, ReqSpec { label: "api_counter (Blood-Wasm + bloodkey)", method: "POST", url: "/api/counter", body: "" })
         .HitLua => dispatch_req(mut s, mut cmds, ReqSpec { label: "lua_echo (Lua microVM)", method: "POST", url: "/api/lua?from=island", body: "hello-from-blood-web" })
         .HitLuaStorage => dispatch_req(mut s, mut cmds, ReqSpec { label: "lua_echo (In-VM KV + R2 + SQL)", method: "POST", url: "/api/lua?storage=1", body: "edge-storage-roundtrip" })
         .HitSha256 => dispatch_req(mut s, mut cmds, ReqSpec { label: "sha256 (Native microVM)", method: "POST", url: "/api/sha256", body: "bloodmist-edge-stack" })
         .HitEdgePing => dispatch_req(mut s, mut cmds, ReqSpec { label: "edge_router (blood-web Worker)", method: "GET", url: "/edge/ping?via=island", body: "" })
-        .HitPoolStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "multi-core pool & dirty-page snapshots", method: "GET", url: "/v1/pool/stats", body: "" })
-        .HitKvStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodkey KV & BKDB persistence", method: "GET", url: "/v1/kv/stats", body: "" })
-        .HitR2Stats => dispatch_req(mut s, mut cmds, ReqSpec { label: "b4 R2 object store", method: "GET", url: "/v1/r2/stats", body: "" })
-        .HitR2Scrub => dispatch_req(mut s, mut cmds, ReqSpec { label: "b4 R2 bit-rot scrubber", method: "POST", url: "/v1/r2/scrub", body: "" })
-        .HitSqlStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodrow SQLite 3", method: "GET", url: "/v1/sql/stats", body: "" })
+        .HitR2Health => dispatch_req(mut s, mut cmds, ReqSpec { label: "b4 R2 object store (4+2 RS / bsqlite)", method: "GET", url: "/r2/_b4/health", body: "" })
+        .HitR2Scrub => dispatch_req(mut s, mut cmds, ReqSpec { label: "b4 R2 live bit-rot scrubber", method: "POST", url: "/r2/_b4/scrub", body: "" })
+        .HitSqlHealth => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodrow SQLite 3", method: "GET", url: "/sql/health", body: "" })
         .HitD1Query => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodrow D1 v4 /query", method: "POST", url: "/client/v4/accounts/local/d1/database/demo/query", body: "{\"sql\":\"SELECT id, name, component, region FROM edge_items ORDER BY id\",\"params\":[]}" })
         .HitD1Raw => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodrow D1 v4 /raw", method: "POST", url: "/client/v4/accounts/local/d1/database/demo/raw", body: "{\"sql\":\"SELECT id, name, component FROM edge_items ORDER BY id\",\"params\":[]}" })
-        .HitTriggers => dispatch_req(mut s, mut cmds, ReqSpec { label: "cron, streams & rate limiting", method: "GET", url: "/v1/triggers/stats", body: "" })
+        .HitConsensus => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodpact VSR+PAR consensus", method: "GET", url: "/consensus/health", body: "" })
         .HitDoInc => dispatch_req(mut s, mut cmds, ReqSpec { label: "Durable Object counter/lobby (+1)", method: "POST", url: "/do/counter/lobby/inc", body: "{\"delta\":1}" })
         .HitDoStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "Durable Objects, WS & SSE telemetry", method: "GET", url: "/v1/do/stats", body: "" })
+        .HitPoolStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "multi-core pool & dirty-page snapshots", method: "GET", url: "/v1/pool/stats", body: "" })
+        .HitKvStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodkey KV & BKDB persistence", method: "GET", url: "/v1/kv/stats", body: "" })
+        .HitTriggers => dispatch_req(mut s, mut cmds, ReqSpec { label: "cron, streams & rate limiting", method: "GET", url: "/v1/triggers/stats", body: "" })
         .HitLogs => dispatch_req(mut s, mut cmds, ReqSpec { label: "live microVM execution log ring", method: "GET", url: "/v1/logs?limit=12", body: "" })
         .HitTlsStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "native TLS 1.3 (pkg/tls)", method: "GET", url: "/v1/tls/stats", body: "" })
         .RefreshMetrics => dispatch_req(mut s, mut cmds, ReqSpec { label: "petard cluster telemetry", method: "GET", url: "/v1/metrics", body: "" })
@@ -93,12 +213,61 @@ pub fn on(mut s: State, move msg: Msg, _ev: web.Event, mut cmds: web.Cmds<Msg>) 
     true
 }
 
-pub fn notify(mut s: State, ev: web.HostEvent, mut _cmds: web.Cmds<Msg>) -> bool {
+pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool {
     match ev {
+        .Timeout(id) if id == REQ_DO_TIMER => {
+            if s.live_sync {
+                cmds.fetch_req(REQ_DO_POLL, "GET", "/do/counter/lobby", "")
+                cmds.timeout(REQ_DO_TIMER, 3000u32)
+            }
+            false
+        }
+        .FetchOk(id, reply) if id == REQ_HEALTH => {
+            let body = reply.body.trim()
+            let arch = json_field_str(body, "\"arch\":")
+            let mode = json_field_str(body, "\"mode\":")
+            let workers = json_field_digits(body, "\"pool_workers\":")
+            let m_lbl = if mode == "direct" { "direct single-binary" } else { "distributed Peer mTLS 1.3" }
+            let w_lbl = if workers.is_empty() { "1" } else { workers }
+            let a_lbl = if arch.is_empty() { "hw" } else { arch }
+            s.cluster_badge = "${m_lbl} · ${a_lbl} · ${w_lbl} VM workers"
+            true
+        }
+        .FetchOk(id, reply) if id == REQ_DO_POLL => {
+            let cnt = json_field_digits(reply.body, "\"count\":")
+            if !cnt.is_empty() {
+                s.do_count = cnt
+                return true
+            }
+            false
+        }
+        .FetchOk(id, reply) if id == REQ_PLAYGROUND => {
+            s.calls_made = s.calls_made + 1u64
+            let body = reply.body.trim()
+            let st = json_field_str(body, "\"status\":")
+            let run_us = json_field_digits(body, "\"run_us\":")
+            let hc = json_field_digits(body, "\"hypercalls\":")
+            if !st.is_empty() {
+                s.pg_status = "HTTP ${reply.status} · status=${st} · run=${run_us}us · hypercalls=${hc}"
+            } else {
+                s.pg_status = "HTTP ${reply.status} from lua_playground"
+            }
+            s.pg_output = body
+            true
+        }
+        .FetchErr(id, why) if id == REQ_PLAYGROUND => {
+            s.pg_status = "Playground request failed: $why"
+            true
+        }
         .FetchOk(id, reply) if id == s.pending_req => {
             s.calls_made = s.calls_made + 1u64
             s.status_line = "HTTP ${reply.status} from ${s.active_service} (call #${s.calls_made})"
-            s.response_body = reply.body.trim()
+            let trimmed = reply.body.trim()
+            s.response_body = trimmed.clone()
+            let cnt = json_field_digits(trimmed, "\"count\":")
+            if !cnt.is_empty() && s.active_service.starts_with("Durable Object") {
+                s.do_count = cnt
+            }
             true
         }
         .FetchErr(id, why) if id == s.pending_req => {
@@ -110,128 +279,69 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut _cmds: web.Cmds<Msg>) -> bool
 }
 
 pub fn draw(s: State, mut v: web.View<Msg>) {
+    let counter_lbl = "Shared Durable Object (counter/lobby): ${s.do_count}"
+    let sync_lbl = if s.live_sync { "Live Sync: ON (3s)" } else { "Live Sync: OFF" }
     v.div { v =>
-        v.class("console")
-        v.div { v =>
-            v.class("console__actions")
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn btn--primary")
-                v.on_click(.HitCounter)
-                v.text("POST /api/counter (Wasm + KV)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitLua)
-                v.text("POST /api/lua (Lua VM)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitLuaStorage)
-                v.text("POST /api/lua (KV+R2+SQL)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitSha256)
-                v.text("POST /api/sha256 (Native VM)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitEdgePing)
-                v.text("GET /edge/ping (blood-web)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitPoolStats)
-                v.text("GET /v1/pool/stats (Pool/Dirty)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitKvStats)
-                v.text("GET /v1/kv/stats (KV/BKDB)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitR2Stats)
-                v.text("GET /v1/r2/stats (b4 R2)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitR2Scrub)
-                v.text("POST /v1/r2/scrub (Scrub)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitSqlStats)
-                v.text("GET /v1/sql/stats (SQLite)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitD1Query)
-                v.text("POST D1 /query (Compat)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitD1Raw)
-                v.text("POST D1 /raw (Compat)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitTriggers)
-                v.text("GET /v1/triggers/stats")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitDoInc)
-                v.text("POST /do/counter/lobby/inc (DO)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitDoStats)
-                v.text("GET /v1/do/stats (WS/SSE/DO)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitLogs)
-                v.text("GET /v1/logs (Live Ring)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.HitTlsStats)
-                v.text("GET /v1/tls/stats (TLS 1.3)")
-            }
-            v.button { v =>
-                v.type_attr("button")
-                v.class("btn")
-                v.on_click(.RefreshMetrics)
-                v.text("GET /v1/metrics")
-            }
-        }
-        v.div { v =>
-            v.class("console__status")
-            v.span { v => v.class("badge"); v.text(s.active_service) }
-            v.span { v => v.text(s.status_line) }
-        }
-        v.pre { v =>
-            v.class("console__output")
-            v.code { v => v.text(s.response_body) }
-        }
+        v.class("live-bar")
+        v.span { v => v.class("badge"); v.text(s.cluster_badge) }
+        v.span { v => v.class("live-bar__counter"); v.text(counter_lbl) }
+        v.button { v => v.type_attr("button"); v.class("btn btn--primary btn--sm"); v.on_click(.HitDoInc); v.text("+1 Shared DO") }
+        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.ToggleLiveSync); v.text(sync_lbl) }
+    }
+    v.div { v =>
+        v.class("playground__head")
+        v.strong { v => v.text("Hardware-MicroVM Lua Playground") }
+        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.PresetHello); v.text("Hello + JSON") }
+        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.PresetFib); v.text("Fib(18)") }
+        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.PresetHostileLoop); v.text("Hostile Loop") }
+        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.PresetHostileEscape); v.text("Hostile Escape") }
+    }
+    v.textarea { v =>
+        v.class("pg-editor")
+        v.attr("rows", "5")
+        v.attr("spellcheck", "false")
+        v.attr("aria-label", "Lua microVM playground source code")
+        v.value_prop(s.lua_code)
+        v.on_input(.SetLuaCode)
+    }
+    v.div { v =>
+        v.class("playground__foot")
+        v.button { v => v.type_attr("button"); v.class("btn btn--primary"); v.on_click(.RunPlayground); v.text("Run in Hardware MicroVM") }
+        v.span { v => v.class("muted-inline"); v.text(s.pg_status) }
+    }
+    v.pre { v =>
+        v.class("console__output playground__out")
+        v.code { v => v.text(s.pg_output) }
+    }
+    v.div { v =>
+        v.class("console__actions")
+        v.button { v => v.type_attr("button"); v.class("btn btn--primary"); v.on_click(.HitCounter); v.text("POST /api/counter (Wasm + KV)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitLua); v.text("POST /api/lua (Lua VM)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitLuaStorage); v.text("POST /api/lua (KV+R2+SQL)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitSha256); v.text("POST /api/sha256 (Native VM)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitEdgePing); v.text("GET /edge/ping (blood-web)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitR2Health); v.text("GET /r2/_b4/health (b4 R2)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitR2Scrub); v.text("POST /r2/_b4/scrub (Scrub)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitSqlHealth); v.text("GET /sql/health (SQLite)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitD1Query); v.text("POST D1 /query (Compat)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitD1Raw); v.text("POST D1 /raw (Compat)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitConsensus); v.text("GET /consensus/health (VSR)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitDoStats); v.text("GET /v1/do/stats (WS/SSE/DO)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitPoolStats); v.text("GET /v1/pool/stats (Pool/Dirty)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitKvStats); v.text("GET /v1/kv/stats (KV/BKDB)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitTriggers); v.text("GET /v1/triggers/stats") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitLogs); v.text("GET /v1/logs (Live Ring)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitTlsStats); v.text("GET /v1/tls/stats (TLS 1.3)") }
+        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.RefreshMetrics); v.text("GET /v1/metrics") }
+    }
+    v.div { v =>
+        v.class("console__status")
+        v.span { v => v.class("badge"); v.text(s.active_service) }
+        v.span { v => v.text(s.status_line) }
+    }
+    v.pre { v =>
+        v.class("console__output")
+        v.code { v => v.text(s.response_body) }
     }
 }
 
@@ -247,6 +357,7 @@ priv fn close_impl(handle: u64) -> u32 {
 priv fn mount_impl(handle: u64, mut out: [u8]) -> u32 {
     let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
     h.cmds.clear()
+    init(h.state, mut h.cmds)
     let v = web.View.new<Msg>()
     draw(h.state, mut v)
     let n = h.mount(move v, mut out)
@@ -256,6 +367,8 @@ priv fn mount_impl(handle: u64, mut out: [u8]) -> u32 {
 
 priv fn resume_impl(handle: u64, mut out: [u8]) -> u32 {
     let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    h.cmds.clear()
+    init(h.state, mut h.cmds)
     let v = web.View.new<Msg>()
     draw(h.state, mut v)
     let n = h.resume(move v, mut out)

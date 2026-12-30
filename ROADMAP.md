@@ -53,5 +53,9 @@
 - [x] **Public demo guardrails (`--demo-mode`):** Bounds HTTP body size to 256 KiB, enables default 120 RPM rate limiting, 8 MiB per-DB SQLite quota, 2s SQL query timeout, and disables unauthenticated live deploy
 - [x] **Turnkey SHA256-verified release-binary VPS deploy & CI cluster smoke (`deploy/download-releases.sh`, `deploy/cluster-up.sh --download-releases`, `deploy/cloud-init-hetzner.yml`):** Fetches and SHA256-verifies prebuilt GitHub Release binaries for all 6 backend tiers (`bloodbal`, `bloodkey`, `petard`, `bloodpact`, `b4`, `bloodrow`) and runs the full **14-process Peer mTLS 1.3 distributed cluster smoke test** (including `bloodpact POST /v1/txn` & `b4 --meta-sqlite`) on every CI run
 
+## v0.5.12 — Public Demo Flagship Polish & Distributed Console Parity ✅ (Current: v0.5.12)
+- [x] **Interactive Hardware-MicroVM Lua Playground (`lua_playground`, `web/island/console.blood`):** Editable zero-JS `blood-web` wasm32 playground executing user Lua directly in a zero-capability Petard HVF/KVM microVM (`50 ms` watchdog, `16 KB` output cap, `4 KiB` script cap, `60 RPM`), with one-click presets including live hostile infinite-loop & capability-escape demos
+- [x] **Live Shared Durable Object Counter & 100% Distributed Console Parity:** Auto-syncing shared `counter/lobby` Durable Object bar + unified `/r2/_b4/health`, `/r2/_b4/scrub`, `/sql/health`, `/consensus/health`, `/do/*`, and `/v1/*` routing across both single-binary and distributed `deploy/cluster-up.sh` (with pre-seeded `vm-bucket` & `demo` D1 DB + `bloodbal` 256 KiB body cap & `--demo-mode` rate limiting)
+
 ## Backlog
 - [ ] Live hosted public demo deployment (`deploy/cloud-init-hetzner.yml` behind Cloudflare Tunnel / Tailscale Funnel)

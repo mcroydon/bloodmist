@@ -8,7 +8,7 @@
 ///   - `bloodrow` (`pkg/engine` -> `rowstore`): in-process pure-Blood SQLite 3 database engine (zero sockets!)
 Package {
     name: "bloodmist"
-    version: "0.5.11"
+    version: "0.5.12"
     src: "."
     entry: "bloodmist.main"
     deps: [

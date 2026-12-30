@@ -153,10 +153,11 @@ priv fn home_page(ctx: HomeCtx) -> web.Document {
         v.section { v =>
             v.class("panel")
             v.h2 { v => v.text("Try the Edge Services from CLI") }
+            curl_row("Lua MicroVM Playground (0-cap)", "curl -X POST -d 'print(\"hi \" .. (6*7))' ${ctx.origin}/v1/apps/lua_playground/run", mut v)
             curl_row("Blood-Wasm Counter (KV)", "curl -X POST ${ctx.origin}/api/counter", mut v)
             curl_row("Lua MicroVM (KV + R2 + SQL)", "curl -X POST -d 'edge-test' '${ctx.origin}/api/lua?storage=1'", mut v)
             curl_row("Native SHA-256 MicroVM", "curl -X POST -d 'bloodmist' ${ctx.origin}/api/sha256", mut v)
-            curl_row("Pool & Dirty-Page Telemetry", "curl ${ctx.origin}/v1/pool/stats", mut v)
+            curl_row("Durable Object + Live SSE", "curl -N ${ctx.origin}/do/counter/lobby/events", mut v)
             curl_row("Scaffold & Live Deploy CLI", "./target/bloodmist init demo --kind lua && ./target/bloodmist deploy demo.lua --name demo --route /demo --kv", mut v)
         }
 

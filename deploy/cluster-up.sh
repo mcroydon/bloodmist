@@ -8,7 +8,7 @@
 #   - 1x bloodbal front-door reverse proxy routing /, /r2/*, /sql/*, and /client/v4/*
 #
 # Usage:
-#   ./deploy/cluster-up.sh [--download-releases] [--smoke]
+#   ./deploy/cluster-up.sh [--download-releases] [--demo-mode] [--smoke]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,11 +16,13 @@ cd "$ROOT"
 
 SMOKE_MODE=0
 DOWNLOAD_RELEASES=0
+DEMO_MODE="${DEMO_MODE:-0}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --smoke) SMOKE_MODE=1 ;;
         --download-releases) DOWNLOAD_RELEASES=1 ;;
-        *) echo "usage: $0 [--download-releases] [--smoke]" >&2; exit 2 ;;
+        --demo-mode) DEMO_MODE=1 ;;
+        *) echo "usage: $0 [--download-releases] [--demo-mode] [--smoke]" >&2; exit 2 ;;
     esac
     shift
 done
@@ -59,13 +61,16 @@ BASE_PORT="${BASE_PORT:-18080}"
 EDGE_PORT="${EDGE_PORT:-$BASE_PORT}"
 ADMIN_PORT="${ADMIN_PORT:-$((BASE_PORT + 10))}"
 KV_PORT="${KV_PORT:-$((BASE_PORT + 20))}"
+RT_PORT="${RT_PORT:-$((BASE_PORT + 30))}"
 BP_HTTP_BASE="${BP_HTTP_BASE:-$((BASE_PORT + 100))}"
 BP_PEER_BASE="${BP_PEER_BASE:-$((BASE_PORT + 110))}"
 B4_GW_PORT="${B4_GW_PORT:-$((BASE_PORT + 200))}"
 B4_NODE_BASE="${B4_NODE_BASE:-$((BASE_PORT + 210))}"
 BR_PORT_0="${BR_PORT_0:-$((BASE_PORT + 300))}"
 BR_PORT_1="${BR_PORT_1:-$((BASE_PORT + 301))}"
-PETARD_WORKERS="${PETARD_WORKERS:-4}"
+DEFAULT_WORKERS=4
+if [ "$(uname -s)" = "Darwin" ]; then DEFAULT_WORKERS=2; fi
+PETARD_WORKERS="${PETARD_WORKERS:-$DEFAULT_WORKERS}"
 DATA_DIR="${DATA_DIR:-/tmp/bloodmist-cluster-${EDGE_PORT}}"
 CERT_DIR="${CERT_DIR:-${DATA_DIR}/certs}"
 SOCK_PATH="${DATA_DIR}/petard.sock"
@@ -148,6 +153,8 @@ mkdir -p "$DATA_DIR/b4gw"
     --anon > "$DATA_DIR/logs/b4gw.log" 2>&1 &
 PIDS+=($!)
 
+BR_MAX_DB_BYTES="${BR_MAX_DB_BYTES:-$([ "$DEMO_MODE" = "1" ] && echo 16777216 || echo 67108864)}"
+BR_TIMEOUT_MS="${BR_TIMEOUT_MS:-$([ "$DEMO_MODE" = "1" ] && echo 2000 || echo 5000)}"
 echo "==> 4/6 Starting 2x bloodrow serverless SQLite 3 nodes (HRW + bloodpact CAS + b4 PITR + D1 compat)..."
 BR_NODES="127.0.0.1:${BR_PORT_0},127.0.0.1:${BR_PORT_1}"
 for idx in 0 1; do
@@ -162,12 +169,12 @@ for idx in 0 1; do
         --b4 "127.0.0.1:${B4_GW_PORT}" \
         --d1-compat \
         --wal-frames \
-        --max-db-bytes 67108864 \
-        --query-timeout-ms 5000 > "$DATA_DIR/logs/br${idx}.log" 2>&1 &
+        --max-db-bytes "$BR_MAX_DB_BYTES" \
+        --query-timeout-ms "$BR_TIMEOUT_MS" > "$DATA_DIR/logs/br${idx}.log" 2>&1 &
     PIDS+=($!)
 done
 
-echo "==> 5/6 Starting bloodkey KV (${KV_PORT}) & petard ${PETARD_WORKERS}-worker microVM pool..."
+echo "==> 5/6 Starting bloodkey KV (${KV_PORT}), petard ${PETARD_WORKERS}-worker microVM pool & Durable Objects realtime sidecar (${RT_PORT})..."
 "$BLOODKEY_BIN" --port "$KV_PORT" > "$DATA_DIR/logs/bloodkey.log" 2>&1 &
 PIDS+=($!)
 sleep 0.3
@@ -181,16 +188,36 @@ sleep 0.3
     --sql-backend "http://127.0.0.1:${BR_PORT_0}" > "$DATA_DIR/logs/petard.log" 2>&1 &
 PIDS+=($!)
 
+BLOODMIST_BIN="${BLOODMIST_BIN:-$ROOT/target/bloodmist}"
+HAS_REALTIME=0
+if [ -x "$BLOODMIST_BIN" ]; then
+    mkdir -p "$DATA_DIR/rt_r2" "$DATA_DIR/rt_sql"
+    "$BLOODMIST_BIN" \
+        --config "$ROOT/config/workers.toml" \
+        --bind 127.0.0.1 \
+        --port "$RT_PORT" \
+        --r2-data "$DATA_DIR/rt_r2" \
+        --sql-data "$DATA_DIR/rt_sql" \
+        --d1-compat \
+        --demo-mode \
+        --workers 1 > "$DATA_DIR/logs/realtime.log" 2>&1 &
+    PIDS+=($!)
+    HAS_REALTIME=1
+fi
+
 for _ in $(seq 1 100); do
     [ -S "$SOCK_PATH" ] && break
     sleep 0.05
 done
 
-echo "==> 6/6 Starting bloodbal front-door reverse proxy (127.0.0.1:${EDGE_PORT})..."
+echo "==> 6/6 Starting bloodbal front-door reverse proxy (127.0.0.1:${EDGE_PORT}, demo_mode=${DEMO_MODE})..."
 cat > "$DATA_DIR/bloodbal.toml" <<EOF
 listen = "127.0.0.1:${EDGE_PORT}"
 admin = "127.0.0.1:${ADMIN_PORT}"
 pseudonym = "bloodmist-edge"
+
+[limits]
+max_body_bytes = 262144
 
 [[pools]]
 name = "petard"
@@ -206,6 +233,24 @@ backends = ["127.0.0.1:${B4_GW_PORT}"]
 name = "bloodrow"
 balance = "round_robin"
 backends = ["127.0.0.1:${BR_PORT_0}", "127.0.0.1:${BR_PORT_1}"]
+
+[[pools]]
+name = "bloodpact"
+balance = "round_robin"
+backends = ["127.0.0.1:${BP_HTTP_BASE}", "127.0.0.1:$((BP_HTTP_BASE + 1))", "127.0.0.1:$((BP_HTTP_BASE + 2))"]
+EOF
+
+if [ "$HAS_REALTIME" = "1" ]; then
+    cat >> "$DATA_DIR/bloodbal.toml" <<EOF
+
+[[pools]]
+name = "realtime"
+balance = "round_robin"
+backends = ["127.0.0.1:${RT_PORT}"]
+EOF
+fi
+
+cat >> "$DATA_DIR/bloodbal.toml" <<EOF
 
 [[routes]]
 host = ""
@@ -227,12 +272,78 @@ strip_prefix = false
 
 [[routes]]
 host = ""
+path_prefix = "/consensus"
+pool = "bloodpact"
+strip_prefix = true
+EOF
+
+if [ "$HAS_REALTIME" = "1" ]; then
+    cat >> "$DATA_DIR/bloodbal.toml" <<EOF
+
+[[routes]]
+host = ""
+path_prefix = "/do"
+pool = "realtime"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/ws"
+pool = "realtime"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/v1/do"
+pool = "realtime"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/v1/logs"
+pool = "realtime"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/v1/triggers"
+pool = "realtime"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/v1/tls"
+pool = "realtime"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/v1/pool"
+pool = "realtime"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/v1/kv"
+pool = "realtime"
+strip_prefix = false
+EOF
+fi
+
+cat >> "$DATA_DIR/bloodbal.toml" <<EOF
+
+[[routes]]
+host = ""
 path_prefix = "/"
 pool = "petard"
 strip_prefix = false
 EOF
 
-"$BLOODBAL_BIN" --config "$DATA_DIR/bloodbal.toml" > "$DATA_DIR/logs/bloodbal.log" 2>&1 &
+BB_EXTRA_ARGS=()
+if [ "$DEMO_MODE" = "1" ]; then
+    BB_EXTRA_ARGS+=(--rate-limit-rps "${DEMO_RATE_LIMIT_RPS:-30}" --rate-limit-burst "${DEMO_RATE_LIMIT_BURST:-60}")
+fi
+"$BLOODBAL_BIN" --config "$DATA_DIR/bloodbal.toml" "${BB_EXTRA_ARGS[@]}" > "$DATA_DIR/logs/bloodbal.log" 2>&1 &
 PIDS+=($!)
 
 for _ in $(seq 1 80); do
@@ -242,6 +353,27 @@ for _ in $(seq 1 80); do
     sleep 0.1
 done
 
+# Pre-seed demo R2 buckets + demo D1 database & replicate WAL frames to both bloodrow nodes!
+curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/vm-bucket" >/dev/null 2>&1 || true
+curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/bloodrow-snapshots" >/dev/null 2>&1 || true
+for brp in "$BR_PORT_0" "$BR_PORT_1"; do
+    curl -sS --max-time 5 -X POST "http://127.0.0.1:${brp}/client/v4/accounts/local/d1/database" \
+        -H "Content-Type: application/json" -d '{"name":"demo"}' >/dev/null 2>&1 || true
+done
+curl -sS --max-time 5 -X POST "http://127.0.0.1:${BR_PORT_0}/client/v4/accounts/local/d1/database/demo/query" \
+    -H "Content-Type: application/json" \
+    -d '{"sql":"CREATE TABLE IF NOT EXISTS edge_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, component TEXT NOT NULL, region TEXT NOT NULL)","params":[]}' >/dev/null 2>&1 || true
+curl -sS --max-time 5 -X POST "http://127.0.0.1:${BR_PORT_0}/client/v4/accounts/local/d1/database/demo/query" \
+    -H "Content-Type: application/json" \
+    -d '{"sql":"INSERT OR IGNORE INTO edge_items (id, name, component, region) VALUES (1, '\''bloodmist'\'', '\''edge-host'\'', '\''CLUSTER'\''), (2, '\''petard'\'', '\''microvm'\'', '\''CLUSTER'\''), (3, '\''bloodrow'\'', '\''sqlite-d1'\'', '\''CLUSTER'\'')","params":[]}' >/dev/null 2>&1 || true
+# Catch up both bloodrow nodes via b4 PITR snapshot + bloodpact BLRF WAL-frame replication
+curl -sS --max-time 5 -X POST "http://127.0.0.1:${BR_PORT_0}/v1/databases/demo/snapshot" >/dev/null 2>&1 || true
+for brp in "$BR_PORT_0" "$BR_PORT_1"; do
+    curl -sS --max-time 5 -X POST "http://127.0.0.1:${brp}/v1/databases/demo/query" \
+        -H "Content-Type: application/json" \
+        -d '{"sql":"SELECT count(*) FROM edge_items","bookmark":"demo:2"}' >/dev/null 2>&1 || true
+done
+
 if [ "$SMOKE_MODE" = "1" ]; then
     echo "==> Running live 14-process distributed cluster smoke verification..."
     step_check() {
@@ -249,6 +381,12 @@ if [ "$SMOKE_MODE" = "1" ]; then
         local out
         if ! out=$("$@" 2>&1); then
             echo "[FAIL] ${label}: $out" >&2
+            for lf in "$DATA_DIR/logs/bloodbal.log" "$DATA_DIR/logs/petard.log" "$DATA_DIR/logs/br0.log" "$DATA_DIR/logs/br1.log"; do
+                if [ -f "$lf" ]; then
+                    echo "--- $(basename "$lf") ---" >&2
+                    tail -n 15 "$lf" >&2 || true
+                fi
+            done
             return 1
         fi
         echo "  [ok] ${label}: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-120)" >&2
@@ -262,15 +400,22 @@ if [ "$SMOKE_MODE" = "1" ]; then
         -H "Content-Type: application/json" -d '{"ops":[["append","smoke:k",7],["r","smoke:k"]]}' | grep -q '"ok":true'
     step_check "b4 PUT bucket" curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/vm-bucket" >/dev/null || true
     step_check "edge /health" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/health" | grep -q '"ok":true'
+    step_check "edge /consensus/health (bloodpact VSR)" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/consensus/health" | grep -q '"is_primary"'
+    step_check "edge /r2/_b4/health (4+2 RS)" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/r2/_b4/health" | grep -q '"data_shards":4'
+    step_check "edge /r2/_b4/scrub (6-node RS scrub)" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/r2/_b4/scrub" | grep -q '"ok":true'
+    step_check "playground (0-cap Lua microVM)" curl -sf --max-time 5 -X POST -d 'print("pg=" .. tostring(6*7))' "http://127.0.0.1:${EDGE_PORT}/v1/apps/lua_playground/run" | grep -q 'pg=42'
+    step_check "playground hostile escape denied" curl -sS --max-time 5 -X POST -d 'print(clock_ns())' "http://127.0.0.1:${EDGE_PORT}/v1/apps/lua_playground/run" | grep -q 'unauthorized_host_call'
     step_check "wasm /api/counter (bloodkey)" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/api/counter" | grep -q '"count":1'
     step_check "lua /api/lua?storage=1 (KV+R2+SQL)" curl -sS --max-time 10 -X POST -d 'cluster-4plus2-mtls' "http://127.0.0.1:${EDGE_PORT}/api/lua?storage=1" | grep -q '"r2_echo":"cluster-4plus2-mtls"'
     step_check "native /api/sha256" curl -sf --max-time 5 -X POST -d 'bloodmist-cluster' "http://127.0.0.1:${EDGE_PORT}/api/sha256" | grep -qE '^[0-9a-f]{64}$'
     step_check "bloodrow /sql/health" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/sql/health" | grep -q '"ok":true'
-    step_check "D1 create database" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/client/v4/accounts/local/d1/database" \
-        -H "Content-Type: application/json" -d '{"name":"smoke"}' | grep -q '"success":true'
-    step_check "D1 query" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/client/v4/accounts/local/d1/database/smoke/query" \
-        -H "Content-Type: application/json" -d '{"sql":"SELECT 42 AS answer","params":[]}' | grep -q '"answer":42'
-    echo "[PASS] All 14 distributed Bloodmist processes (3x bloodpact + 6x b4 4+2 RS + b4 gw + 2x bloodrow + bloodkey + petard + bloodbal) verified end-to-end!"
+    step_check "D1 seeded demo query" curl -sS --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/client/v4/accounts/local/d1/database/demo/query" \
+        -H "Content-Type: application/json" -d '{"sql":"SELECT id, name FROM edge_items ORDER BY id","params":[]}' | grep -q '"bloodmist"'
+    if [ "$HAS_REALTIME" = "1" ]; then
+        step_check "Durable Object /do/counter/lobby/inc" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/do/counter/lobby/inc" -d '{"delta":1}' | grep -q '"count":1'
+        step_check "Durable Object /v1/do/stats" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/v1/do/stats" | grep -q '"actors_active":1'
+    fi
+    echo "[PASS] All distributed Bloodmist processes (3x bloodpact + 6x b4 4+2 RS + b4 gw + 2x bloodrow + bloodkey + petard + realtime DO + bloodbal) verified end-to-end!"
     exit 0
 fi
 

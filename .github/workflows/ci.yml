@@ -107,4 +107,4 @@ jobs:
           python3 tools/wasi_dirty_probe.py ./target/bloodmist
           python3 tools/realtime_do_probe.py ./target/bloodmist
           chmod +x deploy/download-releases.sh deploy/cluster-up.sh deploy/gen-mtls-certs.sh
-          ./deploy/cluster-up.sh --download-releases --smoke
+          ./deploy/cluster-up.sh --download-releases --demo-mode --smoke

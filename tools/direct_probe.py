@@ -77,7 +77,7 @@ def main():
 
         check(
             "direct:health_embedded_bloodkey",
-            health is not None and health.get("ok") is True and health.get("mode") == "direct" and health.get("kv_backend") == "bloodkey-embedded" and health.get("apps") == 5,
+            health is not None and health.get("ok") is True and health.get("mode") == "direct" and health.get("kv_backend") == "bloodkey-embedded" and health.get("apps") == 6,
             f"health={health}",
         )
 

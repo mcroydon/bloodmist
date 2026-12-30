@@ -165,7 +165,7 @@ def main():
 
             check(
                 "stack:bloodbal_unix_petard_4w_bloodkey_health",
-                health is not None and health.get("ok") is True and health.get("apps") == 5 and health.get("pool_workers") == 4 and health.get("kv_backend") == "bloodkey",
+                health is not None and health.get("ok") is True and health.get("apps") == 6 and health.get("pool_workers") == 4 and health.get("kv_backend") == "bloodkey",
                 f"health={health}",
             )
 
