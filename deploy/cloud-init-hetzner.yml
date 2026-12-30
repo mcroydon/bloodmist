@@ -162,12 +162,12 @@ runcmd:
     # Provision bloodmist + SHA256-verified prebuilt cluster binaries, then lock /opt/blood read-only (root:root)!
     set -euo pipefail
     cd /opt/blood
-    git clone --depth 1 --branch v0.3.10 https://github.com/mcroydon/petard.git
+    git clone --depth 1 --branch v0.3.12 https://github.com/mcroydon/petard.git
     git clone --depth 1 https://github.com/mcroydon/bloodmist.git
     (cd petard && chmod +x scripts/build_guests.sh && ./scripts/build_guests.sh)
     chmod +x bloodmist/deploy/download-releases.sh bloodmist/deploy/cluster-up.sh bloodmist/deploy/gen-mtls-certs.sh
     bloodmist/deploy/download-releases.sh /opt/blood/bloodmist/target/cluster-bins
-    curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/main/install.sh | sh -s -- --version 0.0.26
+    curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/main/install.sh | sh -s -- --version 0.0.28
     export PATH="/root/.blood/bin:$PATH"
     (cd bloodmist && ./scripts/build.sh)
     # Remove toolchain & git metadata from runtime surface; lock /opt/blood read-only to the unprivileged bloodmist user

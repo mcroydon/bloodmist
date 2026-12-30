@@ -18,7 +18,7 @@ priv const REQ_ACTION_BASE: u32 = 100u32
 
 priv const DEFAULT_LUA: str = "local info = {\n  msg = \"hello from a real hardware microVM!\",\n  math_ok = 6 * 7,\n  tags = {\"blood\", \"petard\", \"kvm\"}\n}\nprint(json.encode(info))"
 priv const PRESET_FIB_LUA: str = "function fib(n)\n  if n <= 1 then return n end\n  return fib(n - 1) + fib(n - 2)\nend\nprint(\"fib(18) = \" .. tostring(fib(18)))"
-priv const PRESET_LOOP_LUA: str = "-- Hostile infinite loop: killed deterministically by petard v0.3.10 step-gas!\nlocal i = 0\nwhile true do\n  i = i + 1\nend"
+priv const PRESET_LOOP_LUA: str = "-- Hostile infinite loop: killed deterministically by petard step-gas!\nlocal i = 0\nwhile true do\n  i = i + 1\nend"
 priv const PRESET_ESCAPE_LUA: str = "-- Hostile capability probe: clock_ns() is denied under default-deny policy!\nprint(clock_ns())"
 
 @derive(Copy, Eq, Show)
@@ -70,7 +70,7 @@ pub fn State.initial(_init: str) -> State {
     State {
         active_service: "ready"
         status_line: "Click any microservice, storage, consensus, or telemetry control below."
-        response_body: "{\"stack\":\"bloodmist v0.5.12: bloodbal + petard v0.3.10 + bloodkey + b4 v0.3.3 + bloodrow + bloodpact v0.3.2 + Durable Objects/WS/SSE\"}"
+        response_body: "{\"stack\":\"bloodmist v0.5.13 (Blood 0.0.28): bloodbal + petard v0.3.12 + bloodkey + b4 v0.3.4 + bloodrow v0.3.5 + bloodpact v0.3.3 + Durable Objects/WS/SSE\"}"
         calls_made: 0u64
         next_req_id: REQ_ACTION_BASE
         pending_req: 0u32
@@ -278,23 +278,35 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
     }
 }
 
-pub fn draw(s: State, mut v: web.View<Msg>) {
+priv fn action_btn(msg: Msg, cls: str, label: str, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.type_attr("button")
+        v.class(cls)
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+priv fn draw_live_bar(s: State, mut v: web.View<Msg>) {
     let counter_lbl = "Shared Durable Object (counter/lobby): ${s.do_count}"
     let sync_lbl = if s.live_sync { "Live Sync: ON (3s)" } else { "Live Sync: OFF" }
     v.div { v =>
         v.class("live-bar")
         v.span { v => v.class("badge"); v.text(s.cluster_badge) }
         v.span { v => v.class("live-bar__counter"); v.text(counter_lbl) }
-        v.button { v => v.type_attr("button"); v.class("btn btn--primary btn--sm"); v.on_click(.HitDoInc); v.text("+1 Shared DO") }
-        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.ToggleLiveSync); v.text(sync_lbl) }
+        action_btn(.HitDoInc, "btn btn--primary btn--sm", "+1 Shared DO", mut v)
+        action_btn(.ToggleLiveSync, "btn btn--sm", sync_lbl, mut v)
     }
+}
+
+priv fn draw_playground(s: State, mut v: web.View<Msg>) {
     v.div { v =>
         v.class("playground__head")
         v.strong { v => v.text("Hardware-MicroVM Lua Playground") }
-        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.PresetHello); v.text("Hello + JSON") }
-        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.PresetFib); v.text("Fib(18)") }
-        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.PresetHostileLoop); v.text("Hostile Loop") }
-        v.button { v => v.type_attr("button"); v.class("btn btn--sm"); v.on_click(.PresetHostileEscape); v.text("Hostile Escape") }
+        action_btn(.PresetHello, "btn btn--sm", "Hello + JSON", mut v)
+        action_btn(.PresetFib, "btn btn--sm", "Fib(18)", mut v)
+        action_btn(.PresetHostileLoop, "btn btn--sm", "Hostile Loop", mut v)
+        action_btn(.PresetHostileEscape, "btn btn--sm", "Hostile Escape", mut v)
     }
     v.textarea { v =>
         v.class("pg-editor")
@@ -306,34 +318,40 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
     }
     v.div { v =>
         v.class("playground__foot")
-        v.button { v => v.type_attr("button"); v.class("btn btn--primary"); v.on_click(.RunPlayground); v.text("Run in Hardware MicroVM") }
+        action_btn(.RunPlayground, "btn btn--primary", "Run in Hardware MicroVM", mut v)
         v.span { v => v.class("muted-inline"); v.text(s.pg_status) }
     }
     v.pre { v =>
         v.class("console__output playground__out")
         v.code { v => v.text(s.pg_output) }
     }
+}
+
+priv fn draw_actions(mut v: web.View<Msg>) {
     v.div { v =>
         v.class("console__actions")
-        v.button { v => v.type_attr("button"); v.class("btn btn--primary"); v.on_click(.HitCounter); v.text("POST /api/counter (Wasm + KV)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitLua); v.text("POST /api/lua (Lua VM)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitLuaStorage); v.text("POST /api/lua (KV+R2+SQL)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitSha256); v.text("POST /api/sha256 (Native VM)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitEdgePing); v.text("GET /edge/ping (blood-web)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitR2Health); v.text("GET /r2/_b4/health (b4 R2)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitR2Scrub); v.text("POST /r2/_b4/scrub (Scrub)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitSqlHealth); v.text("GET /sql/health (SQLite)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitD1Query); v.text("POST D1 /query (Compat)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitD1Raw); v.text("POST D1 /raw (Compat)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitConsensus); v.text("GET /consensus/health (VSR)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitDoStats); v.text("GET /v1/do/stats (WS/SSE/DO)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitPoolStats); v.text("GET /v1/pool/stats (Pool/Dirty)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitKvStats); v.text("GET /v1/kv/stats (KV/BKDB)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitTriggers); v.text("GET /v1/triggers/stats") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitLogs); v.text("GET /v1/logs (Live Ring)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.HitTlsStats); v.text("GET /v1/tls/stats (TLS 1.3)") }
-        v.button { v => v.type_attr("button"); v.class("btn"); v.on_click(.RefreshMetrics); v.text("GET /v1/metrics") }
+        action_btn(.HitCounter, "btn btn--primary", "POST /api/counter (Wasm + KV)", mut v)
+        action_btn(.HitLua, "btn", "POST /api/lua (Lua VM)", mut v)
+        action_btn(.HitLuaStorage, "btn", "POST /api/lua (KV+R2+SQL)", mut v)
+        action_btn(.HitSha256, "btn", "POST /api/sha256 (Native VM)", mut v)
+        action_btn(.HitEdgePing, "btn", "GET /edge/ping (blood-web)", mut v)
+        action_btn(.HitR2Health, "btn", "GET /r2/_b4/health (b4 R2)", mut v)
+        action_btn(.HitR2Scrub, "btn", "POST /r2/_b4/scrub (Scrub)", mut v)
+        action_btn(.HitSqlHealth, "btn", "GET /sql/health (SQLite)", mut v)
+        action_btn(.HitD1Query, "btn", "POST D1 /query (Compat)", mut v)
+        action_btn(.HitD1Raw, "btn", "POST D1 /raw (Compat)", mut v)
+        action_btn(.HitConsensus, "btn", "GET /consensus/health (VSR)", mut v)
+        action_btn(.HitDoStats, "btn", "GET /v1/do/stats (WS/SSE/DO)", mut v)
+        action_btn(.HitPoolStats, "btn", "GET /v1/pool/stats (Pool/Dirty)", mut v)
+        action_btn(.HitKvStats, "btn", "GET /v1/kv/stats (KV/BKDB)", mut v)
+        action_btn(.HitTriggers, "btn", "GET /v1/triggers/stats", mut v)
+        action_btn(.HitLogs, "btn", "GET /v1/logs (Live Ring)", mut v)
+        action_btn(.HitTlsStats, "btn", "GET /v1/tls/stats (TLS 1.3)", mut v)
+        action_btn(.RefreshMetrics, "btn", "GET /v1/metrics", mut v)
     }
+}
+
+priv fn draw_status(s: State, mut v: web.View<Msg>) {
     v.div { v =>
         v.class("console__status")
         v.span { v => v.class("badge"); v.text(s.active_service) }
@@ -343,6 +361,13 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
         v.class("console__output")
         v.code { v => v.text(s.response_body) }
     }
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    draw_live_bar(s, mut v)
+    draw_playground(s, mut v)
+    draw_actions(mut v)
+    draw_status(s, mut v)
 }
 
 priv fn open_impl(init_bytes: [u8]) -> u64 {
