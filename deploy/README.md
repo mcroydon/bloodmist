@@ -28,14 +28,16 @@ Run the full **multi-node Peer mTLS 1.3 distributed cluster** locally or deploy 
 ## 2. Hardened Public Demo on a $5–$15/mo KVM Host (Recommended: 3 Nested Isolation Layers)
 
 > **Important (`/dev/kvm` requirement):** Petard requires real or nested hardware virtualization (`/dev/kvm` on Linux x86_64/ARM64 or Apple Silicon HVF). Even the full 14-process cluster idles at only **~150–300 MB RAM**, so a **2 vCPU / 2–4 GB RAM** host is plenty!
-> - **Avoid:** Hetzner Cloud (`CX`/`CPX`/`CAX`), AWS Lightsail, DigitalOcean Droplets, Linode shared VMs, and Fly.io — they disable `/dev/kvm` on cloud VMs.
-> - **Recommended low-cost `/dev/kvm` hosts:**
->   - **ExtraVM** (~$5–$10/mo, 2–4 GB RAM, nested `/dev/kvm` enabled by default)
->   - **SSD Nodes** (~$5–$8/mo promo/annual, check "Nested Virtualization" at checkout)
->   - **OVH Eco / Kimsufi** (~$10–$15/mo bare metal when in stock, native `/dev/kvm`)
->   - **GCP `n2-standard-2` Spot** (~$0.05/hr / ~$1.20/day, officially supported nested `/dev/kvm` for short burst demos)
->   - **Spare Linux mini-PC / Raspberry Pi 5** ($0/mo, native `/dev/kvm` behind `cloudflared` with zero open router ports)
-> - **Pre-flight check on any VPS:** `ls -l /dev/kvm && grep -cE '\b(vmx|svm)\b' /proc/cpuinfo`
+> - **Confirmed NO (`/dev/kvm` stripped by hypervisor):** Hetzner Cloud (`CX`/`CPX`/`CAX`), AWS Lightsail, Akamai/Linode, Fly.io, Contabo standard VPS, Netcup VPS, RackNerd budget VPS, OCI Always Free ARM (`A1.Flex`), GCP `E2`/shared-core, and Azure `B-series`.
+> - **Officially documented nested `/dev/kvm` (major clouds):**
+>   - **OVHcloud Public Cloud (`d2-2` / `d2-4`)** — ~$6–$7/mo (1 vCore / 2 GB) or ~$11–$15/mo (2 vCores / 4 GB); default `vmx`/`svm` passthrough (background live migrations can reboot nested guests; `systemd` auto-restarts cleanly).
+>   - **Azure (`Standard_D2s_v5` Spot)** — ~$10–$20/mo Spot (2 vCPU / 8 GB; `Dv3`/`Dv4`/`Dv5` supported).
+>   - **GCP (`n1-standard-1` Spot)** — ~$18/mo Spot (1 vCPU / 3.75 GB; `--enable-nested-virtualization` on `N1`/`N2`/`C2`).
+>   - **AWS EC2 (`c7i-flex.large` Spot)** — ~$25–$30/mo Spot (2 vCPU / 4 GB; official Nitro VT-x passthrough via `--cpu-options NestedVirtualization=enabled` on `C7i`/`M7i`/`C8i`/`M8i` incl. `-flex`).
+> - **Budget specialty KVM VPSes (<$10/mo):** **BuyVM (FranTech)** KVM Slices (~$3.50–$7/mo when in stock), **ServaRica** Slim/FAT Slices (~$5–$10/mo), **Cloudzy** (~$3–$6/mo), **SSD Nodes** (~$5–$8/mo promo/multi-year, enable nested virt), or **ExtraVM** (~$5–$10/mo, panel-dependent).
+> - **Best-effort / test in 60s:** **DigitalOcean Basic Droplets** ($12–$18/mo, 2 GB RAM) often expose `/dev/kvm`, though not officially SLA-backed and host-dependent — spin up hourly (~$0.02/hr) and check first.
+> - **Native bare metal (zero nesting overhead):** **Spare Linux mini-PC / Raspberry Pi 5** ($0/mo behind `cloudflared`, zero open router ports), **OVH Eco / Kimsufi** (~$10–$20/mo when in stock), or **Hetzner Server Auction** (~€35–€40/mo).
+> - **Pre-flight check on any host:** `ls -l /dev/kvm && grep -cE '\b(vmx|svm)\b' /proc/cpuinfo`
 
 [cloud-init-kvm.yml](cloud-init-kvm.yml) (mirrored in [cloud-init-hetzner.yml](cloud-init-hetzner.yml)) provisions **3 nested isolation boundaries** using SHA256-verified prebuilt binaries + WASM/web bundle (no Blood compiler or LTO needed on the VPS, so provisioning finishes cleanly inside **2 GB RAM**):
 1. **Disposable Cloud KVM VPS** — key-only SSH (`ssh_pwauth: false`), zero secrets/tokens on host, UFW inbound deny (only SSH `22/tcp`, zero HTTP/HTTPS ports exposed).
