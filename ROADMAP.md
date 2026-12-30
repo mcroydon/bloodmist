@@ -32,14 +32,17 @@
 - [x] **Developer CLI & Live Logs (`app/bloodmist/cli.blood`):** `bloodmist init`, `bloodmist deploy` (zero-`curl` direct HTTP deploy), and `bloodmist logs` backed by a 256-entry `GET /v1/logs` ring buffer
 - [x] **Live hardware microVM probe suite in CI (`.github/workflows/ci.yml`):** Automated execution of all 8 probe suites (`62+` probes incl. `tools/prod_dx_probe.py`) on KVM/HVF CI runners
 
+## v0.5.8 — WASI Preview 1, Expanded Lua Stdlib & Dirty-Page Incremental Snapshots ✅ (Current: v0.5.8)
+- [x] **WASI Preview 1 (`petard v0.3.7`):** Unmodified `wasi_snapshot_preview1` `.wasm` workers (`fd_write`, `fd_read`, `clock_time_get`, `random_get`, `environ_*`, `args_*`, `proc_exit`) run inside hardware microVMs with HTTP body → stdin, HTTP metadata → CGI/WASI env vars, and `bloodmist deploy --random`
+- [x] **Expanded Lua stdlib (`petard v0.3.7`):** Tables (`{ ... }`, `t.k`, `t[k]`, `#t`), `string.*`, `table.*`, `math.*`, native `json.encode`/`json.decode`, `random_hex`, and `break` (updated `bloodmist init` template)
+- [x] **Dirty-page incremental snapshot restore (`petard v0.3.7`):** Linux `KVM_GET_DIRTY_LOG` + Apple Silicon HVF stage-2 write-protect dirty bitmaps with coalesced `hv_vm_protect`, exposed via `/health`, `/v1/pool/stats`, and Prometheus `/metrics` (`tools/wasi_dirty_probe.py`)
+
 ## Backlog
 
-### 1. Worker Ecosystem & Performance
-- [ ] **WASI Preview 1 & expanded Lua stdlib** (via `petard`) so unmodified Rust/Go/Zig/C/Blood `wasm32-wasi` apps deploy directly
-- [ ] **Dirty-page incremental snapshot restore** (via `petard`) for 5–10× faster Wasm warm restores
-- [ ] **Edge Console UI catch-up (`web/island/console.blood`):** Surface `--workers` pool stats, cron/queue triggers, R2 scrub, and live deploy controls in the browser console
-- [ ] **WebSocket `101 Upgrade` / SSE streaming & Durable Object-style stateful actors**
-
-### 3. Elastic Distributed Operations & Live Demo Deployment
-- [ ] **Elastic cluster rebalancing:** Integrate `b4` whole-node decommissioning/rebalancing and `bloodpact` online shard migration
+### 1. Edge Console UI & Live Demo Deployment
+- [ ] **Edge Console UI catch-up (`web/island/console.blood`):** Surface `--workers` pool stats, live `/v1/logs`, cron/queue triggers, R2 scrub, dirty-page snapshot stats, and an interactive live Lua/WASI deploy playground
 - [ ] **Ephemeral cloud-init / Terraform demo blueprint (`deploy/`):** 1-command reproducible distributed cluster on Hetzner Cloud (nested KVM) or bare metal with Peer mTLS 1.3, `tmpfs` nightly reset, and Cloudflare/Tailscale ingress
+
+### 2. Streaming, Actors & Elastic Distributed Operations
+- [ ] **WebSocket `101 Upgrade` / SSE streaming & Durable Object-style stateful actors**
+- [ ] **Elastic cluster rebalancing:** Integrate `b4` whole-node decommissioning/rebalancing and `bloodpact` online shard migration

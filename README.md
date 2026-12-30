@@ -182,6 +182,7 @@ python3 tools/dev_deploy_probe.py ./target/bloodmist
 python3 tools/triggers_ratelimit_probe.py ./target/bloodmist
 python3 tools/multicore_probe.py ./target/bloodmist
 python3 tools/prod_dx_probe.py ./target/bloodmist
+python3 tools/wasi_dirty_probe.py ./target/bloodmist
 ```
 
 ## Roadmap

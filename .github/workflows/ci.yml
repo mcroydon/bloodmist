@@ -93,7 +93,7 @@ jobs:
               exit 0
             fi
           fi
-          git clone --depth 1 --branch v0.3.6 https://github.com/mcroydon/petard.git ../petard
+          git clone --depth 1 --branch v0.3.7 https://github.com/mcroydon/petard.git ../petard
           (cd ../petard && chmod +x scripts/build_guests.sh && ./scripts/build_guests.sh)
           python3 tools/direct_probe.py ./target/bloodmist
           python3 tools/tls_probe.py ./target/bloodmist
@@ -103,3 +103,4 @@ jobs:
           python3 tools/triggers_ratelimit_probe.py ./target/bloodmist
           python3 tools/multicore_probe.py ./target/bloodmist
           python3 tools/prod_dx_probe.py ./target/bloodmist
+          python3 tools/wasi_dirty_probe.py ./target/bloodmist

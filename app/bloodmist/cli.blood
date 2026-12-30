@@ -197,7 +197,7 @@ priv fn run_cli_init(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     }
     if kind == "lua" {
         let fpath = if dir == "." { "${name}.lua" } else { "${dir}/${name}.lua" }
-        let tmpl = "-- Bloodmist Lua MicroVM Worker: ${name}\nlocal count = tonumber(kv_get(\"hits\") or \"0\") + 1\nkv_set(\"hits\", tostring(count))\nresp_status(200)\nresp_header(\"Content-Type\", \"application/json\")\nwrite(\"{\\\"ok\\\":true,\\\"worker\\\":\\\"${name}\\\",\\\"path\\\":\\\"\" .. json_escape(req_path()) .. \"\\\",\\\"hits\\\":\" .. tostring(count) .. \"}\\n\")\n"
+        let tmpl = "-- Bloodmist Lua MicroVM Worker: ${name}\nlocal count = tonumber(kv_get(\"hits\") or \"0\") + 1\nkv_set(\"hits\", tostring(count))\nresp_status(200)\nresp_header(\"Content-Type\", \"application/json\")\nwrite(json.encode({ ok = true, worker = \"${name}\", path = req_path(), hits = count }) .. \"\\n\")\n"
         let ok = try { std.sys.Fs.write_atomic(fpath, std.bytes.of_str(tmpl))?; true } catch { std.sys.IoError { .. } => false }
         if !ok {
             std.sys.Stdio.eprintln("bloodmist init: failed to write '${fpath}'")
@@ -238,6 +238,7 @@ priv fn run_cli_deploy(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, st
     let allow_r2 = false
     let allow_sql = false
     let allow_clock = true
+    let allow_random = false
     let rate_limit_rpm = 0u64
     let crons: Vec<str> = []
     let queues: Vec<str> = []
@@ -254,6 +255,7 @@ priv fn run_cli_deploy(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, st
         else if a == "--no-kv" { allow_kv = false; i = i + 1u64 }
         else if a == "--r2" { allow_r2 = true; i = i + 1u64 }
         else if a == "--sql" { allow_sql = true; i = i + 1u64 }
+        else if a == "--random" { allow_random = true; i = i + 1u64 }
         else if a == "--cron" && i + 1u64 < args.len() { crons.push(args[i + 1u64].clone()); i = i + 2u64 }
         else if a == "--queue" && i + 1u64 < args.len() { queues.push(args[i + 1u64].clone()); i = i + 2u64 }
         else if a == "--rate-limit-rpm" && i + 1u64 < args.len() {
@@ -287,7 +289,8 @@ priv fn run_cli_deploy(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, st
     let r2_s = if allow_r2 { "true" } else { "false" }
     let sql_s = if allow_sql { "true" } else { "false" }
     let clk_s = if allow_clock { "true" } else { "false" }
-    let body = "{\"name\":\"${rowproto.json_escape(name)}\",\"kind\":\"${rowproto.json_escape(kind)}\",\"route\":\"${rowproto.json_escape(route)}\",\"code_b64\":\"${b64}\",\"allow_kv\":${kv_s},\"allow_r2\":${r2_s},\"allow_sql\":${sql_s},\"allow_clock\":${clk_s},\"rate_limit_rpm\":${rate_limit_rpm},\"crons\":[${crons_j}],\"queues\":[${queues_j}]}"
+    let rnd_s = if allow_random { "true" } else { "false" }
+    let body = "{\"name\":\"${rowproto.json_escape(name)}\",\"kind\":\"${rowproto.json_escape(kind)}\",\"route\":\"${rowproto.json_escape(route)}\",\"code_b64\":\"${b64}\",\"allow_kv\":${kv_s},\"allow_r2\":${r2_s},\"allow_sql\":${sql_s},\"allow_clock\":${clk_s},\"allow_random\":${rnd_s},\"rate_limit_rpm\":${rate_limit_rpm},\"crons\":[${crons_j}],\"queues\":[${queues_j}]}"
 
     match cli_http_req(CliHttpReq { target: target.clone(), method: "POST", path: "/v1/apps", bearer: token }, std.bytes.of_str(body)) {
         .Some((code, resp_body)) => {
