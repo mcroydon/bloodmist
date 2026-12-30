@@ -62,13 +62,41 @@ trap cleanup INT TERM EXIT
 
 rm -f "$SOCK_PATH"
 
+mkdir -p "$DATA_DIR/b4" "$DATA_DIR/bloodrow" "$DATA_DIR/bloodpact"
+B4_STATUS="not found (build ../b4)"
+PETARD_STORAGE_ARGS=()
+if [ -x "$B4_BIN" ]; then
+    echo "==> Starting b4 S3/R2 object store (http://${BIND}:${B4_PORT})..."
+    "$B4_BIN" server --listen "${BIND}:${B4_PORT}" --data "${DATA_DIR}/b4" --anon &
+    PIDS+=($!)
+    B4_STATUS="http://${BIND}:${B4_PORT}/"
+    PETARD_STORAGE_ARGS+=(--r2-backend "http://127.0.0.1:${B4_PORT}")
+fi
+
+BLOODROW_STATUS="not found (build ../bloodrow)"
+if [ -x "$BLOODROW_BIN" ]; then
+    echo "==> Starting bloodrow serverless SQLite 3 (http://${BIND}:${BLOODROW_PORT}, d1_compat=${D1_COMPAT})..."
+    "$BLOODROW_BIN" server --listen "${BIND}:${BLOODROW_PORT}" --data "${DATA_DIR}/bloodrow" "${BLOODROW_D1_ARGS[@]}" &
+    PIDS+=($!)
+    BLOODROW_STATUS="http://${BIND}:${BLOODROW_PORT}/ (d1_compat=${D1_COMPAT})"
+    PETARD_STORAGE_ARGS+=(--sql-backend "http://127.0.0.1:${BLOODROW_PORT}")
+fi
+
+BLOODPACT_STATUS="not found (build ../bloodpact)"
+if [ -x "$BLOODPACT_BIN" ]; then
+    echo "==> Starting bloodpact consensus node (${BIND}:${BLOODPACT_PORT})..."
+    "$BLOODPACT_BIN" node --id 0 --http "${BIND}:${BLOODPACT_PORT}" --peer "${BIND}:$((BLOODPACT_PORT + 100))" --data "${DATA_DIR}/bloodpact" &
+    PIDS+=($!)
+    BLOODPACT_STATUS="${BIND}:${BLOODPACT_PORT}"
+fi
+
 echo "==> Starting bloodkey (${BIND}:${BLOODKEY_PORT})..."
 "$BLOODKEY_BIN" --port "$BLOODKEY_PORT" &
 PIDS+=($!)
 sleep 0.3
 
 echo "==> Starting petard 4-worker HVF/KVM pool (unix:${SOCK_PATH})..."
-"$PETARD_BIN" daemon --config config/workers.toml --unix "$SOCK_PATH" --kv-backend "bloodkey://127.0.0.1:${BLOODKEY_PORT}" &
+"$PETARD_BIN" daemon --config config/workers.toml --unix "$SOCK_PATH" --kv-backend "bloodkey://127.0.0.1:${BLOODKEY_PORT}" "${PETARD_STORAGE_ARGS[@]}" &
 PIDS+=($!)
 
 for _ in $(seq 1 60); do
@@ -79,31 +107,6 @@ done
 echo "==> Starting bloodbal edge proxy (${SCHEME}://${BIND}:${PORT})..."
 "$BLOODBAL_BIN" --listen "${BIND}:${PORT}" --upstream "unix:${SOCK_PATH}" "${BLOODBAL_TLS_ARGS[@]}" &
 PIDS+=($!)
-
-mkdir -p "$DATA_DIR/b4" "$DATA_DIR/bloodrow" "$DATA_DIR/bloodpact"
-B4_STATUS="not found (build ../b4)"
-if [ -x "$B4_BIN" ]; then
-    echo "==> Starting b4 S3/R2 object store (http://${BIND}:${B4_PORT})..."
-    "$B4_BIN" server --listen "${BIND}:${B4_PORT}" --data "${DATA_DIR}/b4" --anon &
-    PIDS+=($!)
-    B4_STATUS="http://${BIND}:${B4_PORT}/"
-fi
-
-BLOODROW_STATUS="not found (build ../bloodrow)"
-if [ -x "$BLOODROW_BIN" ]; then
-    echo "==> Starting bloodrow serverless SQLite 3 (http://${BIND}:${BLOODROW_PORT}, d1_compat=${D1_COMPAT})..."
-    "$BLOODROW_BIN" server --listen "${BIND}:${BLOODROW_PORT}" --data "${DATA_DIR}/bloodrow" "${BLOODROW_D1_ARGS[@]}" &
-    PIDS+=($!)
-    BLOODROW_STATUS="http://${BIND}:${BLOODROW_PORT}/ (d1_compat=${D1_COMPAT})"
-fi
-
-BLOODPACT_STATUS="not found (build ../bloodpact)"
-if [ -x "$BLOODPACT_BIN" ]; then
-    echo "==> Starting bloodpact consensus node (${BIND}:${BLOODPACT_PORT})..."
-    "$BLOODPACT_BIN" node --id 0 --http "${BIND}:${BLOODPACT_PORT}" --peer "${BIND}:$((BLOODPACT_PORT + 100))" --data "${DATA_DIR}/bloodpact" &
-    PIDS+=($!)
-    BLOODPACT_STATUS="${BIND}:${BLOODPACT_PORT}"
-fi
 
 echo ""
 echo "=================================================================="

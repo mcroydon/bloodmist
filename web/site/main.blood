@@ -55,6 +55,9 @@ priv fn draw_footer(mut v: web.View<web.NoMsg>) {
             v.a("https://github.com/mcroydon/bloodbal") { v => v.text("bloodbal") }
             v.a("https://github.com/mcroydon/petard") { v => v.text("petard") }
             v.a("https://github.com/mcroydon/bloodkey") { v => v.text("bloodkey") }
+            v.a("https://github.com/mcroydon/b4") { v => v.text("b4") }
+            v.a("https://github.com/mcroydon/bloodrow") { v => v.text("bloodrow") }
+            v.a("https://github.com/mcroydon/bloodpact") { v => v.text("bloodpact") }
             v.a("https://github.com/anomalyco/blood-web") { v => v.text("blood-web") }
         }
     }
@@ -121,14 +124,14 @@ priv fn home_page(ctx: HomeCtx) -> web.Document {
             v.span { v => v.class("eyebrow"); v.text("PURE-BLOOD CLOUDFLARE WORKERS STACK") }
             v.h1 { v => v.text("Aerosolized edge compute in 100% Blood.") }
             v.p { v =>
-                v.text("One front-door HTTP/1.1 edge proxy (bloodbal), a multi-worker Apple Silicon HVF / Linux KVM microVM pool (petard), a Valkey-compatible KV store (bloodkey), and SSR + zero-import WebAssembly islands (blood-web). Zero Docker. Zero guest OS. Zero user JS.")
+                v.text("Cloudflare-in-a-box in 100% pure Blood: bloodbal (TLS 1.3 edge proxy), petard (sub-ms HVF/KVM microVMs with WASI Preview 1 & dirty-page snapshots), bloodkey (Valkey KV), b4 (4+2 RS R2/S3), bloodrow (serverless SQLite 3 + D1 compat), bloodpact (VSR+PAR consensus), and blood-web (SSR + zero-import WASM islands).")
             }
         }
 
         v.section { v =>
             v.class("panel")
             v.h2 { v => v.text("Live Edge Console (blood-web wasm32 island)") }
-            v.p { v => v.class("muted"); v.text("Every button below fires a real HTTP request through bloodbal -> Unix socket -> petard hardware microVM -> bloodkey.") }
+            v.p { v => v.class("muted"); v.text("Every button below executes real Bloodmist edge endpoints: hardware microVMs, dirty-page snapshot pools, durable KV, b4 R2 scrubbing, SQLite/D1, triggers, and live execution logs.") }
             v.island_of<web.NoMsg, console_island.State, console_island.Msg>(
                 web.IslandSpec { name: "edge-console", src: ctx.island_wasm.clone(), trigger: .Load, state: "" },
                 console_island.State.initial,
@@ -138,20 +141,23 @@ priv fn home_page(ctx: HomeCtx) -> web.Document {
 
         v.section { v =>
             v.class("grid")
-            layer_card("LAYER 1 · EDGE", "bloodbal", "CVE-hardened HTTP/1.1 reverse proxy forwarding over Unix domain sockets with zero-alloc routing and keep-alive.", mut v)
-            layer_card("LAYER 2 · COMPUTE", "petard", "Sub-millisecond OS-less HVF/KVM nano-VMM running Blood-to-Wasm, blood-web Workers, Lua, and native C microVMs.", mut v)
-            layer_card("LAYER 3 · STATE", "bloodkey", "High-throughput Valkey/Redis-compatible KV & state store with automatic per-worker namespace isolation.", mut v)
-            layer_card("LAYER 4 · WEB", "blood-web", "SSR HTML + zero-import wasm32 interactive islands and edge routing with zero user-written JavaScript.", mut v)
+            layer_card("EDGE · TLS 1.3", "bloodbal", "CVE-hardened HTTP/1.1 reverse proxy with native pure-Blood TLS 1.3, zero-alloc routing, O(1) rate limiting, and OpenTelemetry.", mut v)
+            layer_card("COMPUTE · HVF/KVM", "petard", "Sub-millisecond OS-less microVMs (9 us P50 via dirty-page incremental snapshots) running WASI Preview 1, Blood-Wasm, Lua, and native C.", mut v)
+            layer_card("KV · STREAMS", "bloodkey", "Valkey 8.1-compatible KV & Streams store with BKDB disk persistence, Sentinel HA, and per-worker namespace isolation.", mut v)
+            layer_card("OBJECT · 4+2 RS", "b4", "S3/R2-compatible object store with SigV4, 4 MiB Cauchy Reed-Solomon striping, continuous bit-rot scrubbing, and Peer mTLS 1.3.", mut v)
+            layer_card("SQL · D1 COMPAT", "bloodrow", "Pure-Blood serverless SQLite 3 engine with WAL-frame replication, per-tenant disk/timeout quotas, and opt-in Cloudflare D1 v4 REST.", mut v)
+            layer_card("CONSENSUS · VSR", "bloodpact", "Multi-VSR + PAR consensus & SWIM+Lifeguard membership providing Jepsen-verified linearizable KV/CAS coordination over Peer mTLS 1.3.", mut v)
+            layer_card("WEB · WASM", "blood-web", "SSR HTML + zero-JS Tier 0 pages + zero-import wasm32 interactive islands and edge routing with zero user-written JavaScript.", mut v)
         }
 
         v.section { v =>
             v.class("panel")
             v.h2 { v => v.text("Try the Edge Services from CLI") }
             curl_row("Blood-Wasm Counter (KV)", "curl -X POST ${ctx.origin}/api/counter", mut v)
-            curl_row("URL Shortener (201 -> 302)", "curl -X POST -d 'blood=https://blood-lang.org' ${ctx.origin}/go && curl -i ${ctx.origin}/go/blood", mut v)
-            curl_row("Lua Isolated MicroVM", "curl -X POST -d 'edge-test' '${ctx.origin}/api/lua?env=dev'", mut v)
+            curl_row("Lua MicroVM (KV + R2 + SQL)", "curl -X POST -d 'edge-test' '${ctx.origin}/api/lua?storage=1'", mut v)
             curl_row("Native SHA-256 MicroVM", "curl -X POST -d 'bloodmist' ${ctx.origin}/api/sha256", mut v)
-            curl_row("blood-web Edge Worker", "curl ${ctx.origin}/edge/ping", mut v)
+            curl_row("Pool & Dirty-Page Telemetry", "curl ${ctx.origin}/v1/pool/stats", mut v)
+            curl_row("Scaffold & Live Deploy CLI", "./target/bloodmist init demo --kind lua && ./target/bloodmist deploy demo.lua --name demo --route /demo --kv", mut v)
         }
 
         draw_footer(mut v)

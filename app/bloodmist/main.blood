@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.8"
+priv const BLOODMIST_VERSION: str = "0.5.9"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const MAX_CLIENTS: u64 = 256u64
 priv const HEADER_TIMEOUT_MS: u64 = 10_000u64
@@ -747,7 +747,7 @@ priv fn try_serve_one(
     // Built-in embedded `b4` R2 Object Store telemetry, scrub & zero-socket CRUD endpoints
     if method == "GET" && req_path == "/v1/r2/stats" {
         let st = r2_store.with { r2 => r2.stats() }
-        let j = "{\"backend\":\"b4-embedded\",\"mode\":\"direct\",\"buckets\":${st.buckets},\"objects\":${st.objects},\"total_bytes\":${st.total_bytes},\"rs_repairs_total\":${st.rs_repairs_total},\"scrub_runs_total\":${st.scrub_runs_total},\"scrub_shards_checked\":${st.scrub_shards_checked},\"scrub_repairs_total\":${st.scrub_repairs_total},\"stripe_bytes\":${st.stripe_bytes}}\n"
+        let j = "{\"backend\":\"b4-embedded\",\"mode\":\"direct\",\"buckets\":${st.buckets},\"objects\":${st.objects},\"total_bytes\":${st.total_bytes},\"rs_repairs_total\":${st.rs_repairs_total},\"scrub_runs_total\":${st.scrub_runs_total},\"scrub_shards_checked\":${st.scrub_shards_checked},\"scrub_repairs_total\":${st.scrub_repairs_total},\"rebalance_runs_total\":${st.rebalance_runs_total},\"rebalance_shards_moved\":${st.rebalance_shards_moved},\"stripe_bytes\":${st.stripe_bytes}}\n"
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "r2", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
@@ -771,7 +771,7 @@ priv fn try_serve_one(
     if method == "GET" && req_path == "/v1/sql/stats" {
         let st = sql_store.stats()
         let d1_f = if d1_compat { "true" } else { "false" }
-        let j = "{\"backend\":\"bloodrow-embedded\",\"mode\":\"direct\",\"d1_compat\":${d1_f},\"databases\":${st.databases},\"queries_total\":${st.queries_total},\"writes_total\":${st.writes_total},\"snapshots_total\":${st.snapshots_total},\"wal_frames_replicated\":${st.wal_frames_replicated},\"compacted_ops_total\":${st.compacted_ops_total},\"max_db_bytes\":${sql_store.config.max_db_bytes}}\n"
+        let j = "{\"backend\":\"bloodrow-embedded\",\"mode\":\"direct\",\"d1_compat\":${d1_f},\"databases\":${st.databases},\"queries_total\":${st.queries_total},\"writes_total\":${st.writes_total},\"snapshots_total\":${st.snapshots_total},\"wal_frames_replicated\":${st.wal_frames_replicated},\"compacted_ops_total\":${st.compacted_ops_total},\"stmt_cache_hits\":${st.stmt_cache_hits},\"stmt_cache_misses\":${st.stmt_cache_misses},\"max_db_bytes\":${sql_store.config.max_db_bytes}}\n"
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "sql", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }

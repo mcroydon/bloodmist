@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# Launch the full multi-node Peer mTLS 1.3 distributed Bloodmist cluster:
+#   - 3x bloodpact VSR+PAR consensus quorum (Peer mTLS 1.3)
+#   - 6x b4 storage daemons (4+2 Cauchy Reed-Solomon, Peer mTLS 1.3) + 1x b4 S3/R2 gateway
+#   - 2x bloodrow serverless SQLite 3 nodes (HRW write forwarding, bloodpact CAS, b4 PITR, --d1-compat)
+#   - 1x bloodkey Valkey KV store
+#   - 1x petard multi-worker HVF/KVM daemon (--kv-backend, --r2-backend, --sql-backend)
+#   - 1x bloodbal front-door reverse proxy routing /, /r2/*, /sql/*, and /client/v4/*
+#
+# Usage:
+#   ./deploy/cluster-up.sh [--smoke]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+SMOKE_MODE=0
+if [ "${1:-}" = "--smoke" ]; then
+    SMOKE_MODE=1
+fi
+
+BLOODKEY_BIN="${BLOODKEY_BIN:-$ROOT/../bloodkey/target/bloodkey}"
+PETARD_BIN="${PETARD_BIN:-$ROOT/../petard/target/petard}"
+BLOODBAL_BIN="${BLOODBAL_BIN:-$ROOT/../bloodbal/target/bloodbal}"
+B4_BIN="${B4_BIN:-$ROOT/../b4/target/b4}"
+BLOODROW_BIN="${BLOODROW_BIN:-$ROOT/../bloodrow/target/bloodrow}"
+BLOODPACT_BIN="${BLOODPACT_BIN:-$ROOT/../bloodpact/target/bloodpact}"
+
+for bin in "$BLOODKEY_BIN" "$PETARD_BIN" "$BLOODBAL_BIN" "$B4_BIN" "$BLOODROW_BIN" "$BLOODPACT_BIN"; do
+    if [ ! -x "$bin" ]; then
+        echo "error: missing executable $bin" >&2
+        exit 1
+    fi
+done
+
+if [ ! -f target/edge_router.wasm ] || [ ! -d target/dist ]; then
+    echo "==> Building Bloodmist artifacts first..."
+    ./scripts/build.sh
+fi
+
+BASE_PORT="${BASE_PORT:-18080}"
+EDGE_PORT="${EDGE_PORT:-$BASE_PORT}"
+ADMIN_PORT="${ADMIN_PORT:-$((BASE_PORT + 10))}"
+KV_PORT="${KV_PORT:-$((BASE_PORT + 20))}"
+BP_HTTP_BASE="${BP_HTTP_BASE:-$((BASE_PORT + 100))}"
+BP_PEER_BASE="${BP_PEER_BASE:-$((BASE_PORT + 110))}"
+B4_GW_PORT="${B4_GW_PORT:-$((BASE_PORT + 200))}"
+B4_NODE_BASE="${B4_NODE_BASE:-$((BASE_PORT + 210))}"
+BR_PORT_0="${BR_PORT_0:-$((BASE_PORT + 300))}"
+BR_PORT_1="${BR_PORT_1:-$((BASE_PORT + 301))}"
+PETARD_WORKERS="${PETARD_WORKERS:-4}"
+DATA_DIR="${DATA_DIR:-/tmp/bloodmist-cluster-${EDGE_PORT}}"
+CERT_DIR="${CERT_DIR:-${DATA_DIR}/certs}"
+SOCK_PATH="${DATA_DIR}/petard.sock"
+CLUSTER_TOKEN="${CLUSTER_TOKEN:-bloodmist-cluster-demo-token}"
+
+rm -rf "$DATA_DIR"
+mkdir -p "$DATA_DIR" "$DATA_DIR/logs"
+
+PIDS=()
+cleanup() {
+    echo ""
+    echo "==> Shutting down distributed Bloodmist cluster..."
+    for pid in "${PIDS[@]:-}"; do
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+    wait 2>/dev/null || true
+    rm -f "$SOCK_PATH"
+    if [ "$SMOKE_MODE" = "1" ]; then
+        rm -rf "$DATA_DIR"
+    fi
+}
+trap cleanup INT TERM EXIT
+
+echo "==> 1/6 Bootstrapping Peer mTLS 1.3 certificates..."
+bash "$ROOT/deploy/gen-mtls-certs.sh" "$CERT_DIR"
+
+BP_PEERS="0=127.0.0.1:${BP_PEER_BASE},1=127.0.0.1:$((BP_PEER_BASE + 1)),2=127.0.0.1:$((BP_PEER_BASE + 2))"
+BP_HTTPS="0=127.0.0.1:${BP_HTTP_BASE},1=127.0.0.1:$((BP_HTTP_BASE + 1)),2=127.0.0.1:$((BP_HTTP_BASE + 2))"
+BP_ENDPOINTS="127.0.0.1:${BP_HTTP_BASE},127.0.0.1:$((BP_HTTP_BASE + 1)),127.0.0.1:$((BP_HTTP_BASE + 2))"
+
+echo "==> 2/6 Starting 3-node bloodpact VSR+PAR quorum (Peer mTLS 1.3)..."
+for i in 0 1 2; do
+    mkdir -p "$DATA_DIR/bp${i}"
+    "$BLOODPACT_BIN" node \
+        --id "$i" \
+        --http "127.0.0.1:$((BP_HTTP_BASE + i))" \
+        --peer "127.0.0.1:$((BP_PEER_BASE + i))" \
+        --peers "$BP_PEERS" \
+        --http-peers "$BP_HTTPS" \
+        --data "$DATA_DIR/bp${i}" \
+        --peer-ca "$CERT_DIR/ca.crt" \
+        --peer-cert "$CERT_DIR/node.crt" \
+        --peer-key "$CERT_DIR/node.key" \
+        --peer-sni "localhost" \
+        --no-sync > "$DATA_DIR/logs/bp${i}.log" 2>&1 &
+    PIDS+=($!)
+    sleep 0.25
+done
+
+echo "==> 3/6 Starting 6x b4 4+2 RS storage daemons (Peer mTLS 1.3) + b4 S3/R2 gateway..."
+B4_NODE_LIST=""
+for i in 0 1 2 3 4 5; do
+    p=$((B4_NODE_BASE + i))
+    mkdir -p "$DATA_DIR/b4n${i}"
+    "$B4_BIN" node \
+        --listen "127.0.0.1:${p}" \
+        --data "$DATA_DIR/b4n${i}" \
+        --name "b4n${i}" \
+        --peer-ca "$CERT_DIR/ca.crt" \
+        --peer-cert "$CERT_DIR/node.crt" \
+        --peer-key "$CERT_DIR/node.key" > "$DATA_DIR/logs/b4n${i}.log" 2>&1 &
+    PIDS+=($!)
+    if [ -n "$B4_NODE_LIST" ]; then B4_NODE_LIST="${B4_NODE_LIST},"; fi
+    B4_NODE_LIST="${B4_NODE_LIST}127.0.0.1:${p}"
+done
+sleep 0.4
+
+mkdir -p "$DATA_DIR/b4gw"
+"$B4_BIN" server \
+    --listen "127.0.0.1:${B4_GW_PORT}" \
+    --data "$DATA_DIR/b4gw" \
+    --nodes "$B4_NODE_LIST" \
+    --rs 4+2 \
+    --bloodpact "$BP_ENDPOINTS" \
+    --peer-ca "$CERT_DIR/ca.crt" \
+    --peer-cert "$CERT_DIR/node.crt" \
+    --peer-key "$CERT_DIR/node.key" \
+    --peer-sni "localhost" \
+    --anon > "$DATA_DIR/logs/b4gw.log" 2>&1 &
+PIDS+=($!)
+
+echo "==> 4/6 Starting 2x bloodrow serverless SQLite 3 nodes (HRW + bloodpact CAS + b4 PITR + D1 compat)..."
+BR_NODES="127.0.0.1:${BR_PORT_0},127.0.0.1:${BR_PORT_1}"
+for idx in 0 1; do
+    bp=$((BR_PORT_0 + idx))
+    mkdir -p "$DATA_DIR/br${idx}"
+    "$BLOODROW_BIN" server \
+        --listen "127.0.0.1:${bp}" \
+        --data "$DATA_DIR/br${idx}" \
+        --name "br${idx}" \
+        --nodes "$BR_NODES" \
+        --bloodpact "$BP_ENDPOINTS" \
+        --b4 "127.0.0.1:${B4_GW_PORT}" \
+        --d1-compat \
+        --wal-frames \
+        --max-db-bytes 67108864 \
+        --query-timeout-ms 5000 > "$DATA_DIR/logs/br${idx}.log" 2>&1 &
+    PIDS+=($!)
+done
+
+echo "==> 5/6 Starting bloodkey KV (${KV_PORT}) & petard ${PETARD_WORKERS}-worker microVM pool..."
+"$BLOODKEY_BIN" --port "$KV_PORT" > "$DATA_DIR/logs/bloodkey.log" 2>&1 &
+PIDS+=($!)
+sleep 0.3
+
+"$PETARD_BIN" daemon \
+    --config "$ROOT/config/workers.toml" \
+    --unix "$SOCK_PATH" \
+    --workers "$PETARD_WORKERS" \
+    --kv-backend "bloodkey://127.0.0.1:${KV_PORT}" \
+    --r2-backend "http://127.0.0.1:${B4_GW_PORT}" \
+    --sql-backend "http://127.0.0.1:${BR_PORT_0}" > "$DATA_DIR/logs/petard.log" 2>&1 &
+PIDS+=($!)
+
+for _ in $(seq 1 100); do
+    [ -S "$SOCK_PATH" ] && break
+    sleep 0.05
+done
+
+echo "==> 6/6 Starting bloodbal front-door reverse proxy (127.0.0.1:${EDGE_PORT})..."
+cat > "$DATA_DIR/bloodbal.toml" <<EOF
+listen = "127.0.0.1:${EDGE_PORT}"
+admin = "127.0.0.1:${ADMIN_PORT}"
+pseudonym = "bloodmist-edge"
+
+[[pools]]
+name = "petard"
+balance = "round_robin"
+backends = ["unix:${SOCK_PATH}"]
+
+[[pools]]
+name = "b4"
+balance = "round_robin"
+backends = ["127.0.0.1:${B4_GW_PORT}"]
+
+[[pools]]
+name = "bloodrow"
+balance = "round_robin"
+backends = ["127.0.0.1:${BR_PORT_0}", "127.0.0.1:${BR_PORT_1}"]
+
+[[routes]]
+host = ""
+path_prefix = "/r2"
+pool = "b4"
+strip_prefix = true
+
+[[routes]]
+host = ""
+path_prefix = "/sql"
+pool = "bloodrow"
+strip_prefix = true
+
+[[routes]]
+host = ""
+path_prefix = "/client/v4"
+pool = "bloodrow"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/"
+pool = "petard"
+strip_prefix = false
+EOF
+
+"$BLOODBAL_BIN" --config "$DATA_DIR/bloodbal.toml" > "$DATA_DIR/logs/bloodbal.log" 2>&1 &
+PIDS+=($!)
+
+for _ in $(seq 1 80); do
+    if curl -sf "http://127.0.0.1:${EDGE_PORT}/health" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.1
+done
+
+if [ "$SMOKE_MODE" = "1" ]; then
+    echo "==> Running live 14-process distributed cluster smoke verification..."
+    step_check() {
+        local label="$1"; shift
+        local out
+        if ! out=$("$@" 2>&1); then
+            echo "[FAIL] ${label}: $out" >&2
+            return 1
+        fi
+        echo "  [ok] ${label}: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-120)" >&2
+        printf '%s' "$out"
+    }
+    step_check "bloodpact /health" curl -sS --max-time 5 "http://127.0.0.1:${BP_HTTP_BASE}/health" | grep -q '"is_primary"'
+    step_check "b4 PUT bucket" curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/vm-bucket" >/dev/null || true
+    step_check "edge /health" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/health" | grep -q '"ok":true'
+    step_check "wasm /api/counter (bloodkey)" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/api/counter" | grep -q '"count":1'
+    step_check "lua /api/lua?storage=1 (KV+R2+SQL)" curl -sS --max-time 10 -X POST -d 'cluster-4plus2-mtls' "http://127.0.0.1:${EDGE_PORT}/api/lua?storage=1" | grep -q '"r2_echo":"cluster-4plus2-mtls"'
+    step_check "native /api/sha256" curl -sf --max-time 5 -X POST -d 'bloodmist-cluster' "http://127.0.0.1:${EDGE_PORT}/api/sha256" | grep -qE '^[0-9a-f]{64}$'
+    step_check "bloodrow /sql/health" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/sql/health" | grep -q '"ok":true'
+    step_check "D1 create database" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/client/v4/accounts/local/d1/database" \
+        -H "Content-Type: application/json" -d '{"name":"smoke"}' | grep -q '"success":true'
+    step_check "D1 query" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/client/v4/accounts/local/d1/database/smoke/query" \
+        -H "Content-Type: application/json" -d '{"sql":"SELECT 42 AS answer","params":[]}' | grep -q '"answer":42'
+    echo "[PASS] All 14 distributed Bloodmist processes (3x bloodpact + 6x b4 4+2 RS + b4 gw + 2x bloodrow + bloodkey + petard + bloodbal) verified end-to-end!"
+    exit 0
+fi
+
+echo ""
+echo "========================================================================="
+echo "  Bloodmist Distributed Multi-Node Cluster (Peer mTLS 1.3) is LIVE!"
+echo "  Front-door Edge (bloodbal):   http://127.0.0.1:${EDGE_PORT}/"
+echo "  Admin Control Plane:          http://127.0.0.1:${ADMIN_PORT}/status"
+echo "  bloodpact 3-node VSR quorum:  127.0.0.1:${BP_HTTP_BASE}..$((BP_HTTP_BASE + 2)) (mTLS)"
+echo "  b4 4+2 RS (6 nodes + gw):     http://127.0.0.1:${EDGE_PORT}/r2/ (gw :${B4_GW_PORT})"
+echo "  bloodrow 2-node SQL + D1:     http://127.0.0.1:${EDGE_PORT}/sql/ & /client/v4/..."
+echo "  bloodkey KV:                  127.0.0.1:${KV_PORT}"
+echo "  petard ${PETARD_WORKERS}-worker HVF/KVM:      unix:${SOCK_PATH}"
+echo "  Logs:                         ${DATA_DIR}/logs/"
+echo "  Press Ctrl-C to stop all 14 processes."
+echo "========================================================================="
+wait

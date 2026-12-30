@@ -37,12 +37,13 @@
 - [x] **Expanded Lua stdlib (`petard v0.3.7`):** Tables (`{ ... }`, `t.k`, `t[k]`, `#t`), `string.*`, `table.*`, `math.*`, native `json.encode`/`json.decode`, `random_hex`, and `break` (updated `bloodmist init` template)
 - [x] **Dirty-page incremental snapshot restore (`petard v0.3.7`):** Linux `KVM_GET_DIRTY_LOG` + Apple Silicon HVF stage-2 write-protect dirty bitmaps with coalesced `hv_vm_protect`, exposed via `/health`, `/v1/pool/stats`, and Prometheus `/metrics` (`tools/wasi_dirty_probe.py`)
 
+## v0.5.9 — Edge Console UI Catch-Up, Distributed Parity & Live Demo Blueprint ✅ (Current: v0.5.9)
+- [x] **Edge Console UI catch-up ([web/island/console.blood](web/island/console.blood) & [web/site/main.blood](web/site/main.blood)):** Surfaced `--workers` pool & dirty-page snapshot stats (`/v1/pool/stats`), KV persistence (`/v1/kv/stats`), live `b4` R2 scrubber (`POST /v1/r2/scrub`), cron/queue/rate-limit telemetry (`/v1/triggers/stats`), live execution log ring (`/v1/logs`), and in-VM KV+R2+SQL Lua demo (`POST /api/lua?storage=1`) in the zero-import `wasm32` browser island
+- [x] **Full distributed storage parity (`petard v0.3.9`):** Wired `--r2-backend` and `--sql-backend` (with keep-alive `Content-Length` framing) into standalone `petard daemon` and `scripts/up.sh`
+- [x] **14-process Peer mTLS 1.3 cluster & Hetzner cloud-init blueprint (`deploy/`):** Added `deploy/gen-mtls-certs.sh`, `deploy/cluster-up.sh` (with `--smoke` verification across `3× bloodpact v0.3.1` + `6× b4 v0.3.2 4+2 RS` + `b4 gw` + `2× bloodrow v0.3.3` + `bloodkey` + `petard v0.3.9` + `bloodbal`), `deploy/cloud-init-hetzner.yml` (bounded `tmpfs` + nightly `systemd` reset + Cloudflare/Tailscale ingress), and `deploy/README.md`
+- [x] **Elastic distributed storage & OLTP statement caching (`b4 v0.3.2`, `bloodpact v0.3.1`, `bloodrow v0.3.3`):** Pinned `b4` online node add/decommission/rebalance (`rebalance_runs_total`/`rebalance_shards_moved` in `/v1/r2/stats`), `bloodpact` online whole-shard migration & Peer mTLS 1.3 dial-deadlock fix, and `bloodrow` per-handle `bsqlite.Statement` LRU cache (`stmt_cache_hits`/`stmt_cache_misses` in `/v1/sql/stats`)
+
 ## Backlog
 
-### 1. Edge Console UI & Live Demo Deployment
-- [ ] **Edge Console UI catch-up (`web/island/console.blood`):** Surface `--workers` pool stats, live `/v1/logs`, cron/queue triggers, R2 scrub, dirty-page snapshot stats, and an interactive live Lua/WASI deploy playground
-- [ ] **Ephemeral cloud-init / Terraform demo blueprint (`deploy/`):** 1-command reproducible distributed cluster on Hetzner Cloud (nested KVM) or bare metal with Peer mTLS 1.3, `tmpfs` nightly reset, and Cloudflare/Tailscale ingress
-
-### 2. Streaming, Actors & Elastic Distributed Operations
+### 1. Streaming & Stateful Edge Actors
 - [ ] **WebSocket `101 Upgrade` / SSE streaming & Durable Object-style stateful actors**
-- [ ] **Elastic cluster rebalancing:** Integrate `b4` whole-node decommissioning/rebalancing and `bloodpact` online shard migration

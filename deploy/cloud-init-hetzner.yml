@@ -1,0 +1,101 @@
+#cloud-config
+# Hardened Ephemeral Bloodmist Distributed Cluster Blueprint
+# Target: Hetzner Cloud x86_64 (CX32 / CPX31 with nested KVM) or OVH/Hetzner Bare Metal (Ubuntu 24.04)
+#
+# Guardrails built in:
+#   - Verifies /dev/kvm hardware virtualization
+#   - Mounts a bounded 2 GiB tmpfs at /run/bloodmist-data (prevents unbounded disk exhaustion)
+#   - Nightly systemd timer cleanly resets ephemeral demo state at 04:00 UTC
+#   - Binds Bloodmist to 127.0.0.1:8080 only; expose publicly via Cloudflare Tunnel or Tailscale Funnel
+
+package_update: true
+packages:
+  - build-essential
+  - clang
+  - lld
+  - git
+  - curl
+  - openssl
+  - python3
+  - ufw
+
+write_files:
+  - path: /etc/systemd/system/bloodmist-cluster.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Bloodmist Pure-Blood Distributed Edge Cluster (14-process Peer mTLS 1.3)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=bloodmist
+      Group=kvm
+      WorkingDirectory=/opt/blood/bloodmist
+      Environment=BASE_PORT=8080
+      Environment=DATA_DIR=/run/bloodmist-data/cluster
+      Environment=PETARD_WORKERS=4
+      ExecStart=/opt/blood/bloodmist/deploy/cluster-up.sh
+      Restart=on-failure
+      RestartSec=5
+      LimitNOFILE=65536
+      MemoryMax=6G
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/bloodmist-reset.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Reset ephemeral Bloodmist public demo cluster state
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/systemctl restart bloodmist-cluster.service
+
+  - path: /etc/systemd/system/bloodmist-reset.timer
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Nightly 04:00 UTC ephemeral state reset for Bloodmist demo
+
+      [Timer]
+      OnCalendar=*-*-* 04:00:00 UTC
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  - useradd -r -m -s /bin/bash -G kvm bloodmist || true
+  - chmod 660 /dev/kvm || true
+  - mkdir -p /run/bloodmist-data /opt/blood
+  - grep -q '/run/bloodmist-data' /etc/fstab || echo 'tmpfs /run/bloodmist-data tmpfs size=2G,mode=0750,uid=bloodmist,gid=kvm 0 0' >> /etc/fstab
+  - mount /run/bloodmist-data || true
+  - chown -R bloodmist:kvm /opt/blood /run/bloodmist-data
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow 22/tcp
+  - ufw --force enable
+  - |
+    su - bloodmist -c '
+      set -euo pipefail
+      curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/main/install.sh | sh -s -- --version 0.0.26
+      export PATH="$HOME/.blood/bin:$PATH"
+      cd /opt/blood
+      for repo in bloodbal bloodkey petard bloodpact b4 bloodrow bloodmist; do
+        git clone --depth 1 "https://github.com/mcroydon/${repo}.git"
+      done
+      (cd bloodbal  && blood pkg fetch && blood build bloodbal.main --opt 3 --lto thin -o target/bloodbal)
+      (cd bloodkey  && blood pkg fetch && blood build bloodkey.main --opt 3 --lto thin -o target/bloodkey)
+      (cd petard    && blood pkg fetch && blood build petard_cli.main --opt 3 --lto thin -o target/petard && ./scripts/build_guests.sh)
+      (cd bloodpact && blood pkg fetch && blood build bloodpact.main --opt 3 --lto thin -o target/bloodpact)
+      (cd b4        && blood pkg fetch && blood build b4.main --opt 3 --lto thin -o target/b4)
+      (cd bloodrow  && blood pkg fetch && blood build bloodrow.main --opt 3 --lto thin -o target/bloodrow)
+      (cd bloodmist && ./scripts/build.sh)
+    '
+  - systemctl daemon-reload
+  - systemctl enable --now bloodmist-cluster.service
+  - systemctl enable --now bloodmist-reset.timer

@@ -129,8 +129,9 @@ flowchart TB
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces \
   ./target/bloodmist --config config/workers.toml --port 8443 --tls-cert cert.pem --tls-key key.pem --d1-compat
 
-# 2e. Or run the multi-process distributed topology (optionally with TLS_CERT/TLS_KEY and D1_COMPAT=1)
-D1_COMPAT=1 ./scripts/up.sh
+# 2e. Or run the full 14-process Peer mTLS 1.3 distributed cluster (see deploy/README.md for Hetzner cloud-init)
+./deploy/cluster-up.sh --smoke   # automated end-to-end cluster check
+./deploy/cluster-up.sh           # or keep live on http://127.0.0.1:18080/
 ```
 
 Then open **http://127.0.0.1:8080/** in your browser to use the live **`blood-web` interactive WebAssembly Edge Console** (including the live **POST D1 /query** and **POST D1 /raw** demo buttons), or test every service via `curl`:

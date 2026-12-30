@@ -13,12 +13,18 @@ namespace console_island
 pub enum Msg {
     HitCounter
     HitLua
+    HitLuaStorage
     HitSha256
     HitEdgePing
+    HitPoolStats
+    HitKvStats
     HitR2Stats
+    HitR2Scrub
     HitSqlStats
     HitD1Query
     HitD1Raw
+    HitTriggers
+    HitLogs
     HitTlsStats
     RefreshMetrics
 }
@@ -35,8 +41,8 @@ pub struct State {
 pub fn State.initial(_init: str) -> State {
     State {
         active_service: "ready"
-        status_line: "Click any microservice below to execute a real hardware microVM."
-        response_body: "{\"stack\":\"bloodbal -> unix -> petard(HVF/KVM) -> bloodkey\"}"
+        status_line: "Click any microservice or telemetry control below to execute a real hardware microVM."
+        response_body: "{\"stack\":\"bloodmist v0.5.9: bloodbal + petard(HVF/KVM, WASI, dirty-page) + bloodkey + b4 + bloodrow + bloodpact\"}"
         calls_made: 0u64
         next_req_id: 1u32
         pending_req: 0u32
@@ -65,12 +71,18 @@ pub fn on(mut s: State, move msg: Msg, _ev: web.Event, mut cmds: web.Cmds<Msg>) 
     match msg {
         .HitCounter => dispatch_req(mut s, mut cmds, ReqSpec { label: "api_counter (Blood-Wasm + bloodkey)", method: "POST", url: "/api/counter", body: "" })
         .HitLua => dispatch_req(mut s, mut cmds, ReqSpec { label: "lua_echo (Lua microVM)", method: "POST", url: "/api/lua?from=island", body: "hello-from-blood-web" })
+        .HitLuaStorage => dispatch_req(mut s, mut cmds, ReqSpec { label: "lua_echo (In-VM KV + R2 + SQL)", method: "POST", url: "/api/lua?storage=1", body: "edge-storage-roundtrip" })
         .HitSha256 => dispatch_req(mut s, mut cmds, ReqSpec { label: "sha256 (Native microVM)", method: "POST", url: "/api/sha256", body: "bloodmist-edge-stack" })
         .HitEdgePing => dispatch_req(mut s, mut cmds, ReqSpec { label: "edge_router (blood-web Worker)", method: "GET", url: "/edge/ping?via=island", body: "" })
+        .HitPoolStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "multi-core pool & dirty-page snapshots", method: "GET", url: "/v1/pool/stats", body: "" })
+        .HitKvStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodkey KV & BKDB persistence", method: "GET", url: "/v1/kv/stats", body: "" })
         .HitR2Stats => dispatch_req(mut s, mut cmds, ReqSpec { label: "b4 R2 object store", method: "GET", url: "/v1/r2/stats", body: "" })
+        .HitR2Scrub => dispatch_req(mut s, mut cmds, ReqSpec { label: "b4 R2 bit-rot scrubber", method: "POST", url: "/v1/r2/scrub", body: "" })
         .HitSqlStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodrow SQLite 3", method: "GET", url: "/v1/sql/stats", body: "" })
         .HitD1Query => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodrow D1 v4 /query", method: "POST", url: "/client/v4/accounts/local/d1/database/demo/query", body: "{\"sql\":\"SELECT id, name, component, region FROM edge_items ORDER BY id\",\"params\":[]}" })
         .HitD1Raw => dispatch_req(mut s, mut cmds, ReqSpec { label: "bloodrow D1 v4 /raw", method: "POST", url: "/client/v4/accounts/local/d1/database/demo/raw", body: "{\"sql\":\"SELECT id, name, component FROM edge_items ORDER BY id\",\"params\":[]}" })
+        .HitTriggers => dispatch_req(mut s, mut cmds, ReqSpec { label: "cron, streams & rate limiting", method: "GET", url: "/v1/triggers/stats", body: "" })
+        .HitLogs => dispatch_req(mut s, mut cmds, ReqSpec { label: "live microVM execution log ring", method: "GET", url: "/v1/logs?limit=12", body: "" })
         .HitTlsStats => dispatch_req(mut s, mut cmds, ReqSpec { label: "native TLS 1.3 (pkg/tls)", method: "GET", url: "/v1/tls/stats", body: "" })
         .RefreshMetrics => dispatch_req(mut s, mut cmds, ReqSpec { label: "petard cluster telemetry", method: "GET", url: "/v1/metrics", body: "" })
     }
@@ -113,6 +125,12 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
             v.button { v =>
                 v.type_attr("button")
                 v.class("btn")
+                v.on_click(.HitLuaStorage)
+                v.text("POST /api/lua (KV+R2+SQL)")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
                 v.on_click(.HitSha256)
                 v.text("POST /api/sha256 (Native VM)")
             }
@@ -125,8 +143,26 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
             v.button { v =>
                 v.type_attr("button")
                 v.class("btn")
+                v.on_click(.HitPoolStats)
+                v.text("GET /v1/pool/stats (Pool/Dirty)")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.on_click(.HitKvStats)
+                v.text("GET /v1/kv/stats (KV/BKDB)")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
                 v.on_click(.HitR2Stats)
                 v.text("GET /v1/r2/stats (b4 R2)")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.on_click(.HitR2Scrub)
+                v.text("POST /v1/r2/scrub (Scrub)")
             }
             v.button { v =>
                 v.type_attr("button")
@@ -145,6 +181,18 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 v.class("btn")
                 v.on_click(.HitD1Raw)
                 v.text("POST D1 /raw (Compat)")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.on_click(.HitTriggers)
+                v.text("GET /v1/triggers/stats")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.on_click(.HitLogs)
+                v.text("GET /v1/logs (Live Ring)")
             }
             v.button { v =>
                 v.type_attr("button")
