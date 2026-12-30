@@ -24,13 +24,14 @@ services:
     group_add:
       - kvm
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=256m
-      - /run/bloodmist-data:rw,noexec,nosuid,nodev,size=2g
+      - /tmp:rw,noexec,nosuid,size=128m
+      - /run/bloodmist-data:rw,noexec,nosuid,nodev,size=512m
     pids_limit: 256
-    mem_limit: 4g
-    cpus: 2.5
+    mem_limit: 1536m
+    cpus: 1.8
     environment:
       - EDGE_BIND=0.0.0.0
+      - PETARD_WORKERS=2
     networks:
       - bloodmist-internal
 

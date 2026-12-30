@@ -5,10 +5,17 @@
 # Eliminates the need to install the Blood compiler or compile 6 sibling repos on a VPS or CI runner.
 #
 # Usage:
-#   ./deploy/download-releases.sh [OUT_DIR]
+#   ./deploy/download-releases.sh [--with-bloodmist] [OUT_DIR]
 set -euo pipefail
 
-OUT_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)/target/cluster-bins}"
+WITH_BLOODMIST=0
+if [ "${1:-}" = "--with-bloodmist" ]; then
+    WITH_BLOODMIST=1
+    shift
+fi
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT_DIR="${1:-$ROOT/target/cluster-bins}"
 mkdir -p "$OUT_DIR"
 
 OS="$(uname -s)"
@@ -28,6 +35,7 @@ PETARD_TAG="${PETARD_TAG:-v0.3.12}"
 BLOODPACT_TAG="${BLOODPACT_TAG:-v0.3.5}"
 B4_TAG="${B4_TAG:-v0.3.6}"
 BLOODROW_TAG="${BLOODROW_TAG:-v0.3.7}"
+BLOODMIST_TAG="${BLOODMIST_TAG:-v0.5.17}"
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -111,6 +119,28 @@ fetch_raw_bin petard    "$PETARD_TAG"    petard
 fetch_tar_bin bloodpact "$BLOODPACT_TAG" bloodpact
 fetch_tar_bin b4        "$B4_TAG"        b4
 fetch_tar_bin bloodrow  "$BLOODROW_TAG"  bloodrow
+
+if [ "$WITH_BLOODMIST" = "1" ]; then
+    echo "==> Downloading & SHA256-verifying prebuilt bloodmist (${BLOODMIST_TAG}) + web/WASM bundle (zero compiler needed on VPS)..."
+    fetch_raw_bin bloodmist "$BLOODMIST_TAG" bloodmist
+    cp "${OUT_DIR}/bloodmist" "${ROOT}/target/bloodmist"
+    chmod +x "${ROOT}/target/bloodmist"
+
+    base="https://github.com/mcroydon/bloodmist/releases/download/${BLOODMIST_TAG}"
+    wb_tmp="$(mktemp -d)"
+    curl -fsSL "${base}/bloodmist-web-bundle.tar.gz" -o "${wb_tmp}/bloodmist-web-bundle.tar.gz"
+    curl -fsSL "${base}/SHA256SUMS.txt" -o "${wb_tmp}/SHA256SUMS.txt"
+    wb_exp="$(awk '$2 == "bloodmist-web-bundle.tar.gz" || $2 == "*bloodmist-web-bundle.tar.gz" {print $1; exit}' "${wb_tmp}/SHA256SUMS.txt")"
+    wb_act="$(sha256_file "${wb_tmp}/bloodmist-web-bundle.tar.gz")"
+    if [ -z "$wb_exp" ] || [ "$wb_act" != "$wb_exp" ]; then
+        rm -rf "$wb_tmp"
+        echo "error: SHA256 mismatch for bloodmist-web-bundle.tar.gz" >&2
+        exit 1
+    fi
+    tar -xzf "${wb_tmp}/bloodmist-web-bundle.tar.gz" -C "${ROOT}"
+    rm -rf "$wb_tmp"
+    echo "  [ok]     bloodmist-web-bundle.tar.gz verified (${wb_act:0:12}...)"
+fi
 
 if [ "$OS" = "Darwin" ] && [ -x "${OUT_DIR}/petard" ]; then
     # Re-apply ad-hoc hypervisor entitlement on downloaded macOS binary if stripped by quarantine/copy

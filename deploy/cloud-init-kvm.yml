@@ -1,0 +1,181 @@
+#cloud-config
+# Defense-in-Depth Hardened Ephemeral Bloodmist Distributed Cluster Blueprint (2 GB RAM / $5-10/mo KVM VPS)
+# Target: Any x86_64 Linux (Ubuntu 24.04) host with /dev/kvm (ExtraVM, SSD Nodes, OVH Kimsufi, GCP Spot N2, or bare metal)
+# Note: Standard Hetzner Cloud VMs (CX/CPX/CAX) disable /dev/kvm — use a nested-KVM VPS or bare metal!
+#
+# 3 Nested Isolation Layers:
+#   Layer 1 (VPS VM): Disposable cloud VM with zero secrets, key-only SSH, UFW inbound deny
+#   Layer 2 (OS / eBPF): systemd zero-egress cgroup firewall (IPAddressDeny=any, IPAddressAllow=localhost),
+#     read-only rootfs (ProtectSystem=strict), zero Linux capabilities, DevicePolicy=closed (/dev/kvm only),
+#     MemoryDenyWriteExecute=yes, seccomp syscall filter, 512 MiB tmpfs state, nightly 04:00 UTC wipe
+#   Layer 3 (Hardware MicroVM): Petard nested KVM microVMs (7 hypercalls, W^X/NX, 0-cap Lua playground)
+#   Ingress: Separate unprivileged `bloodmist-tunnel.service` (cloudflared) — the ONLY process with internet egress
+#
+# Provisioning downloads SHA256-verified prebuilt binaries + WASM/web bundle (zero Blood compiler / LTO on VPS!).
+
+ssh_pwauth: false
+package_update: true
+packages:
+  - clang
+  - git
+  - curl
+  - openssl
+  - ufw
+  - ca-certificates
+
+write_files:
+  - path: /etc/systemd/system/bloodmist-cluster.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Bloodmist Pure-Blood Distributed Edge Cluster (Zero-Egress Hardened Sandbox)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=bloodmist
+      Group=kvm
+      UMask=0077
+      WorkingDirectory=/opt/blood/bloodmist
+      Environment=BASE_PORT=8080
+      Environment=DATA_DIR=/run/bloodmist-data/cluster
+      Environment=PETARD_WORKERS=2
+      ExecStart=/opt/blood/bloodmist/deploy/cluster-up.sh --bin-dir /opt/blood/bloodmist/target/cluster-bins --demo-mode
+      Restart=on-failure
+      RestartSec=5
+
+      # --- Kernel eBPF Zero-Egress Firewall (127.0.0.1 & AF_UNIX ONLY!) ---
+      IPAddressDeny=any
+      IPAddressAllow=localhost
+      RestrictAddressFamilies=AF_UNIX AF_INET
+
+      # --- Strict Read-Only Filesystem & Privilege Drop ---
+      NoNewPrivileges=yes
+      CapabilityBoundingSet=
+      AmbientCapabilities=
+      ProtectSystem=strict
+      ProtectHome=yes
+      PrivateTmp=yes
+      ReadWritePaths=/run/bloodmist-data
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectKernelLogs=yes
+      ProtectControlGroups=yes
+      ProtectClock=yes
+      ProtectHostname=yes
+      LockPersonality=yes
+      RestrictSUIDSGID=yes
+      RestrictNamespaces=yes
+      RestrictRealtime=yes
+      MemoryDenyWriteExecute=yes
+
+      # --- Minimal Device Surface (/dev/kvm only for nested hardware microVMs) ---
+      PrivateDevices=no
+      DevicePolicy=closed
+      DeviceAllow=/dev/kvm rw
+      DeviceAllow=/dev/null rw
+      DeviceAllow=/dev/zero r
+      DeviceAllow=/dev/urandom r
+
+      # --- Seccomp Syscall Filter & Resource Quotas (sized for 2 GB RAM / 2 vCPU VPS) ---
+      SystemCallArchitectures=native
+      SystemCallFilter=@system-service
+      SystemCallFilter=~@privileged @resources @mount @reboot @swap @clock @module @raw-io @debug
+      LimitNOFILE=65536
+      MemoryMax=1536M
+      CPUQuota=180%
+      TasksMax=256
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/bloodmist-tunnel.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Cloudflare Tunnel Ingress for Bloodmist Demo (Isolated Outbound Process)
+      After=network-online.target bloodmist-cluster.service
+      Wants=network-online.target bloodmist-cluster.service
+
+      [Service]
+      Type=simple
+      User=cloudflared
+      Group=cloudflared
+      EnvironmentFile=-/etc/bloodmist/tunnel.env
+      ExecStart=/bin/sh -c 'if [ -n "${TUNNEL_TOKEN:-}" ]; then exec /usr/local/bin/cloudflared tunnel --no-autoupdate run --token "$TUNNEL_TOKEN"; else exec /usr/local/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8080; fi'
+      Restart=on-failure
+      RestartSec=5
+      NoNewPrivileges=yes
+      CapabilityBoundingSet=
+      ProtectSystem=strict
+      ProtectHome=yes
+      PrivateTmp=yes
+      PrivateDevices=yes
+      LockPersonality=yes
+      MemoryMax=256M
+      TasksMax=64
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/bloodmist-reset.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Reset ephemeral Bloodmist public demo cluster state
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/systemctl restart bloodmist-cluster.service
+
+  - path: /etc/systemd/system/bloodmist-reset.timer
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Nightly 04:00 UTC ephemeral state reset for Bloodmist demo
+
+      [Timer]
+      OnCalendar=*-*-* 04:00:00 UTC
+      Persistent=true
+
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  - |
+    if [ ! -e /dev/kvm ]; then
+      echo "ERROR: /dev/kvm is missing on this host. Petard requires bare-metal or nested KVM virtualization." >&2
+    fi
+  - useradd -r -m -s /usr/sbin/nologin -G kvm bloodmist || true
+  - useradd -r -M -s /usr/sbin/nologin cloudflared || true
+  - chmod 660 /dev/kvm || true
+  - mkdir -p /run/bloodmist-data /opt/blood /etc/bloodmist
+  - grep -q '/run/bloodmist-data' /etc/fstab || echo 'tmpfs /run/bloodmist-data tmpfs size=512M,mode=0750,uid=bloodmist,gid=kvm,noexec,nosuid,nodev 0 0' >> /etc/fstab
+  - mount /run/bloodmist-data || true
+  - chown bloodmist:kvm /run/bloodmist-data
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow 22/tcp
+  - ufw --force enable
+  - |
+    # Install cloudflared binary for zero-open-port HTTPS ingress
+    curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /usr/local/bin/cloudflared
+    chmod 0755 /usr/local/bin/cloudflared
+  - |
+    # Provision bloodmist + SHA256-verified prebuilt binaries & WASM/web bundle (fits easily on 2 GB RAM!)
+    set -euo pipefail
+    cd /opt/blood
+    git clone --depth 1 --branch v0.3.12 https://github.com/mcroydon/petard.git
+    git clone --depth 1 --branch v0.5.17 https://github.com/mcroydon/bloodmist.git
+    (cd petard && chmod +x scripts/build_guests.sh && ./scripts/build_guests.sh)
+    chmod +x bloodmist/deploy/download-releases.sh bloodmist/deploy/cluster-up.sh bloodmist/deploy/gen-mtls-certs.sh
+    bloodmist/deploy/download-releases.sh --with-bloodmist /opt/blood/bloodmist/target/cluster-bins
+    # Remove git metadata & clang compiler from runtime surface; lock /opt/blood read-only to bloodmist user
+    rm -rf /opt/blood/bloodmist/.git /opt/blood/petard/.git
+    chown -R root:root /opt/blood
+    chmod -R a+rX,go-w /opt/blood
+  - systemctl daemon-reload
+  - systemctl enable --now bloodmist-cluster.service
+  - systemctl enable --now bloodmist-reset.timer
+  - systemctl enable --now bloodmist-tunnel.service

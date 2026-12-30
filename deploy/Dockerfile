@@ -29,5 +29,5 @@ RUN rm -rf /opt/blood/bloodmist/.git && chmod -R a+rX,go-w /opt/blood
 
 USER 10001
 WORKDIR /opt/blood/bloodmist
-ENV BASE_PORT=8080 DATA_DIR=/run/bloodmist-data/cluster PETARD_WORKERS=4
+ENV BASE_PORT=8080 DATA_DIR=/run/bloodmist-data/cluster PETARD_WORKERS=2
 ENTRYPOINT ["/opt/blood/bloodmist/deploy/cluster-up.sh", "--bin-dir", "/opt/blood/bloodmist/target/cluster-bins", "--demo-mode"]

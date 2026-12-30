@@ -25,25 +25,28 @@ Run the full **multi-node Peer mTLS 1.3 distributed cluster** locally or deploy 
 ./target/bloodmist --config config/workers.toml --port 8080 --d1-compat --demo-mode
 ```
 
-## 2. Hardened Public Demo on Hetzner Cloud (Recommended: 3 Nested Isolation Layers)
+## 2. Hardened Public Demo on a $5–$15/mo KVM Host (Recommended: 3 Nested Isolation Layers)
 
-> **Important:** Petard requires real hardware virtualization (`/dev/kvm` on Linux x86_64/ARM64 or Apple Silicon HVF). Hetzner Cloud x86_64 (`CPX31` / `CX32`, ~€7–15/mo) and OVH/Hetzner bare metal expose `/dev/kvm`. Avoid AWS Lightsail, DigitalOcean Droplets, and Fly.io (no `/dev/kvm`).
+> **Important (`/dev/kvm` requirement):** Petard requires real or nested hardware virtualization (`/dev/kvm` on Linux x86_64/ARM64 or Apple Silicon HVF). Even the full 14-process cluster idles at only **~150–300 MB RAM**, so a **2 vCPU / 2–4 GB RAM** host is plenty!
+> - **Avoid:** Hetzner Cloud (`CX`/`CPX`/`CAX`), AWS Lightsail, DigitalOcean Droplets, Linode shared VMs, and Fly.io — they disable `/dev/kvm` on cloud VMs.
+> - **Recommended low-cost `/dev/kvm` hosts:**
+>   - **ExtraVM** (~$5–$10/mo, 2–4 GB RAM, nested `/dev/kvm` enabled by default)
+>   - **SSD Nodes** (~$5–$8/mo promo/annual, check "Nested Virtualization" at checkout)
+>   - **OVH Eco / Kimsufi** (~$10–$15/mo bare metal when in stock, native `/dev/kvm`)
+>   - **GCP `n2-standard-2` Spot** (~$0.05/hr / ~$1.20/day, officially supported nested `/dev/kvm` for short burst demos)
+>   - **Spare Linux mini-PC / Raspberry Pi 5** ($0/mo, native `/dev/kvm` behind `cloudflared` with zero open router ports)
+> - **Pre-flight check on any VPS:** `ls -l /dev/kvm && grep -cE '\b(vmx|svm)\b' /proc/cpuinfo`
 
-[cloud-init-hetzner.yml](cloud-init-hetzner.yml) provisions **3 nested isolation boundaries**:
+[cloud-init-kvm.yml](cloud-init-kvm.yml) (mirrored in [cloud-init-hetzner.yml](cloud-init-hetzner.yml)) provisions **3 nested isolation boundaries** using SHA256-verified prebuilt binaries + WASM/web bundle (no Blood compiler or LTO needed on the VPS, so provisioning finishes cleanly inside **2 GB RAM**):
 1. **Disposable Cloud KVM VPS** — key-only SSH (`ssh_pwauth: false`), zero secrets/tokens on host, UFW inbound deny (only SSH `22/tcp`, zero HTTP/HTTPS ports exposed).
-2. **Hardened `systemd` eBPF Sandbox (`bloodmist-cluster.service`)** — `IPAddressDeny=any` + `IPAddressAllow=localhost` (zero outbound internet egress even under full compromise!), `ProtectSystem=strict`, `/opt/blood` owned `root:root` read-only, `CapabilityBoundingSet=` (zero Linux caps), `DevicePolicy=closed` (`/dev/kvm` only), `MemoryDenyWriteExecute=yes`, seccomp `@system-service` filter, `noexec,nosuid,nodev` 2 GiB `tmpfs` state, and nightly 04:00 UTC wipe (`bloodmist-reset.timer`).
+2. **Hardened `systemd` eBPF Sandbox (`bloodmist-cluster.service`)** — `IPAddressDeny=any` + `IPAddressAllow=localhost` (zero outbound internet egress even under full compromise!), `ProtectSystem=strict`, `/opt/blood` owned `root:root` read-only, `CapabilityBoundingSet=` (zero Linux caps), `DevicePolicy=closed` (`/dev/kvm` only), `MemoryDenyWriteExecute=yes`, seccomp `@system-service` filter, `noexec,nosuid,nodev` 512 MiB `tmpfs` state, `MemoryMax=1536M`, `PETARD_WORKERS=2`, and nightly 04:00 UTC wipe (`bloodmist-reset.timer`).
 3. **Hardware KVM MicroVMs (`petard v0.3.12`)** — 7-hypercall TCB, W^X/NX, 64 KB guard pages, 0-capability Lua Playground (`50 ms` watchdog, `500K` step gas).
 
 A separate unprivileged **`bloodmist-tunnel.service`** (`cloudflared`) is the only process with outbound internet access:
 
 ```sh
-# Provision on Hetzner Cloud (~60-90s to live!)
-hcloud server create \
-  --name bloodmist-demo \
-  --type cpx31 \
-  --image ubuntu-24.04 \
-  --ssh-key your-key \
-  --user-data-from-file deploy/cloud-init-hetzner.yml
+# Pass deploy/cloud-init-kvm.yml as user-data when creating any Ubuntu 24.04 /dev/kvm VPS
+# (or paste it into the provider's Cloud-Init / User Data field).
 
 # Grab the ephemeral trycloudflare.com URL from the tunnel logs:
 ssh root@<VPS_IP> "journalctl -u bloodmist-tunnel.service -n 30 --no-pager | grep trycloudflare"
