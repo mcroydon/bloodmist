@@ -8,7 +8,7 @@
 #   - 1x bloodbal front-door reverse proxy routing /, /r2/*, /sql/*, and /client/v4/*
 #
 # Usage:
-#   ./deploy/cluster-up.sh [--download-releases] [--demo-mode] [--smoke]
+#   ./deploy/cluster-up.sh [--download-releases | --bin-dir DIR] [--demo-mode] [--smoke]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,19 +16,25 @@ cd "$ROOT"
 
 SMOKE_MODE=0
 DOWNLOAD_RELEASES=0
+BIN_DIR=""
 DEMO_MODE="${DEMO_MODE:-0}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --smoke) SMOKE_MODE=1 ;;
         --download-releases) DOWNLOAD_RELEASES=1 ;;
+        --bin-dir)
+            shift
+            BIN_DIR="${1:-}"
+            if [ -z "$BIN_DIR" ]; then echo "error: --bin-dir requires a path" >&2; exit 2; fi
+            ;;
         --demo-mode) DEMO_MODE=1 ;;
-        *) echo "usage: $0 [--download-releases] [--demo-mode] [--smoke]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--download-releases | --bin-dir DIR] [--demo-mode] [--smoke]" >&2; exit 2 ;;
     esac
     shift
 done
 
 if [ "$DOWNLOAD_RELEASES" = "1" ]; then
-    CLUSTER_BIN_DIR="${CLUSTER_BIN_DIR:-$ROOT/target/cluster-bins}"
+    CLUSTER_BIN_DIR="${BIN_DIR:-${CLUSTER_BIN_DIR:-$ROOT/target/cluster-bins}}"
     bash "$ROOT/deploy/download-releases.sh" "$CLUSTER_BIN_DIR"
     BLOODKEY_BIN="${BLOODKEY_BIN:-$CLUSTER_BIN_DIR/bloodkey}"
     PETARD_BIN="${PETARD_BIN:-$CLUSTER_BIN_DIR/petard}"
@@ -36,6 +42,13 @@ if [ "$DOWNLOAD_RELEASES" = "1" ]; then
     B4_BIN="${B4_BIN:-$CLUSTER_BIN_DIR/b4}"
     BLOODROW_BIN="${BLOODROW_BIN:-$CLUSTER_BIN_DIR/bloodrow}"
     BLOODPACT_BIN="${BLOODPACT_BIN:-$CLUSTER_BIN_DIR/bloodpact}"
+elif [ -n "$BIN_DIR" ]; then
+    BLOODKEY_BIN="${BLOODKEY_BIN:-$BIN_DIR/bloodkey}"
+    PETARD_BIN="${PETARD_BIN:-$BIN_DIR/petard}"
+    BLOODBAL_BIN="${BLOODBAL_BIN:-$BIN_DIR/bloodbal}"
+    B4_BIN="${B4_BIN:-$BIN_DIR/b4}"
+    BLOODROW_BIN="${BLOODROW_BIN:-$BIN_DIR/bloodrow}"
+    BLOODPACT_BIN="${BLOODPACT_BIN:-$BIN_DIR/bloodpact}"
 else
     BLOODKEY_BIN="${BLOODKEY_BIN:-$ROOT/../bloodkey/target/bloodkey}"
     PETARD_BIN="${PETARD_BIN:-$ROOT/../petard/target/petard}"
@@ -58,6 +71,7 @@ if [ ! -f target/edge_router.wasm ] || [ ! -d target/dist ]; then
 fi
 
 BASE_PORT="${BASE_PORT:-18080}"
+EDGE_BIND="${EDGE_BIND:-127.0.0.1}"
 EDGE_PORT="${EDGE_PORT:-$BASE_PORT}"
 ADMIN_PORT="${ADMIN_PORT:-$((BASE_PORT + 10))}"
 KV_PORT="${KV_PORT:-$((BASE_PORT + 20))}"
@@ -84,6 +98,7 @@ cleanup() {
     echo ""
     echo "==> Shutting down distributed Bloodmist cluster..."
     for pid in "${PIDS[@]:-}"; do
+        pkill -TERM -P "$pid" 2>/dev/null || true
         kill -TERM "$pid" 2>/dev/null || true
     done
     wait 2>/dev/null || true
@@ -210,9 +225,9 @@ for _ in $(seq 1 100); do
     sleep 0.05
 done
 
-echo "==> 6/6 Starting bloodbal front-door reverse proxy (127.0.0.1:${EDGE_PORT}, demo_mode=${DEMO_MODE})..."
+echo "==> 6/6 Starting bloodbal front-door reverse proxy (${EDGE_BIND}:${EDGE_PORT}, demo_mode=${DEMO_MODE})..."
 cat > "$DATA_DIR/bloodbal.toml" <<EOF
-listen = "127.0.0.1:${EDGE_PORT}"
+listen = "${EDGE_BIND}:${EDGE_PORT}"
 admin = "127.0.0.1:${ADMIN_PORT}"
 pseudonym = "bloodmist-edge"
 
@@ -353,6 +368,15 @@ for _ in $(seq 1 80); do
     sleep 0.1
 done
 
+if [ "$HAS_REALTIME" = "1" ]; then
+    for _ in $(seq 1 80); do
+        if curl -sf "http://127.0.0.1:${RT_PORT}/health" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.1
+    done
+fi
+
 # Pre-seed demo R2 buckets + demo D1 database & replicate WAL frames to both bloodrow nodes!
 curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/vm-bucket" >/dev/null 2>&1 || true
 curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/bloodrow-snapshots" >/dev/null 2>&1 || true
@@ -381,7 +405,7 @@ if [ "$SMOKE_MODE" = "1" ]; then
         local out
         if ! out=$("$@" 2>&1); then
             echo "[FAIL] ${label}: $out" >&2
-            for lf in "$DATA_DIR/logs/bloodbal.log" "$DATA_DIR/logs/petard.log" "$DATA_DIR/logs/br0.log" "$DATA_DIR/logs/br1.log"; do
+            for lf in "$DATA_DIR/logs/bloodbal.log" "$DATA_DIR/logs/petard.log" "$DATA_DIR/logs/realtime.log" "$DATA_DIR/logs/br0.log" "$DATA_DIR/logs/br1.log"; do
                 if [ -f "$lf" ]; then
                     echo "--- $(basename "$lf") ---" >&2
                     tail -n 15 "$lf" >&2 || true
