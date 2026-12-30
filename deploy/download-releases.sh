@@ -22,12 +22,12 @@ case "${OS}/${ARCH}" in
         ;;
 esac
 
-BLOODBAL_TAG="${BLOODBAL_TAG:-v0.4.3}"
-BLOODKEY_TAG="${BLOODKEY_TAG:-v0.9.3}"
+BLOODBAL_TAG="${BLOODBAL_TAG:-v0.4.4}"
+BLOODKEY_TAG="${BLOODKEY_TAG:-v0.9.4}"
 PETARD_TAG="${PETARD_TAG:-v0.3.12}"
-BLOODPACT_TAG="${BLOODPACT_TAG:-v0.3.3}"
-B4_TAG="${B4_TAG:-v0.3.4}"
-BLOODROW_TAG="${BLOODROW_TAG:-v0.3.5}"
+BLOODPACT_TAG="${BLOODPACT_TAG:-v0.3.4}"
+B4_TAG="${B4_TAG:-v0.3.5}"
+BLOODROW_TAG="${BLOODROW_TAG:-v0.3.6}"
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then

@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.13"
+priv const BLOODMIST_VERSION: str = "0.5.14"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const DEMO_MAX_REQ_BODY: u64 = 262_144u64
 priv const MAX_PLAYGROUND_BODY: u64 = 4_096u64
@@ -89,7 +89,7 @@ priv fn close_slot(
     mut tls_rt: TlsRuntime
     mut poll: std.sys.Poller
     idx: u64
-) needs { std.sys.Net, std.sys.Poll } {
+) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
     if !slots[idx].alive { return }
     let rfd = slots[idx].raw_fd
     if slots[idx].is_tls {
@@ -192,7 +192,7 @@ priv fn send_direct_resp(
     idx: u64
     resp: daemon.DirectResponse
     keep_alive: bool
-) -> bool needs { std.sys.Net, std.sys.Clock } {
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
     let conn_hdr = if keep_alive { "keep-alive" } else { "close" }
     let head = "HTTP/1.1 ${resp.status_line}\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.content_length}\r\nConnection: ${conn_hdr}\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\nVia: 1.1 bloodmist\r\n${resp.extra_headers}\r\n"
     let hb = std.bytes.of_str(head)
@@ -217,7 +217,7 @@ priv fn send_simple_err(
     idx: u64
     status: str
     body: str
-) needs { std.sys.Net, std.sys.Clock } {
+) needs { std.sys.Net, std.sys.Clock, tls.Tls } {
     let bb = std.bytes.of_str(body)
     let head = "HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${bb.len()}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
     let hb = std.bytes.of_str(head)
@@ -280,7 +280,7 @@ priv fn handle_embedded_r2(
     method: str
     req_path: str
     body: [u8]
-) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random } {
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, tls.Tls } {
     if req_path == "/r2" || req_path == "/r2/" {
         if method != "GET" { return json_resp(405u32, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n") }
         let bks = r2_store.list_buckets()
@@ -555,7 +555,7 @@ priv fn try_serve_one(
     mut otel_rt: OtelRuntime
     now_ms: u64
 ) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls
 } {
     if slot.in_flight || slot.rx.len() == 0u64 { return 0u8 }
 
@@ -699,7 +699,7 @@ priv fn try_serve_one(
     // Built-in embedded TLS 1.3 telemetry endpoint
     if method == "GET" && req_path == "/v1/tls/stats" {
         let en = if tls_stats.enabled { "true" } else { "false" }
-        let j = "{\"backend\":\"blood-pkg-tls\",\"mode\":\"direct\",\"tls_enabled\":${en},\"tls_version\":\"1.3\",\"tls_handshakes_completed\":${tls_stats.handshakes_completed},\"tls_handshakes_failed\":${tls_stats.handshakes_failed}}\n"
+        let j = "{\"backend\":\"blood-tls-awslc\",\"mode\":\"direct\",\"tls_enabled\":${en},\"tls_version\":\"1.3\",\"tls_handshakes_completed\":${tls_stats.handshakes_completed},\"tls_handshakes_failed\":${tls_stats.handshakes_failed}}\n"
         let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "tls", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
@@ -1127,7 +1127,7 @@ priv struct DirectOpts {
 }
 
 priv fn run_direct(opts: DirectOpts) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, tls.Tls
 } {
     let config_path = opts.config_path
     let bind_override = opts.bind_override
@@ -1585,7 +1585,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, hv.Sys } {
+    provide { std.sys.Host, hv.Sys, tls.awslc.Sys, tls.awslc.Live } {
         let args = std.os.args()
         if args.len() > 0u64 {
             if args[0u64] == "init" { return run_cli_init(args) }

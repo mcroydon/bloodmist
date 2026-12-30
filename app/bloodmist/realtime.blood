@@ -202,7 +202,7 @@ priv fn send_raw_stream_bytes(
     mut tls_rt: TlsRuntime
     idx: u64
     data: [u8]
-) -> bool needs { std.sys.Net, std.sys.Clock } {
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
     if !slot.alive || slot.raw_fd < 0i32 { return false }
     if !slot.is_tls {
         let empty: [u8; 0] = []
@@ -524,7 +524,7 @@ priv fn upgrade_slot_to_sse(
     initial_event: str
     initial_data: str
     last_seq: u64
-) -> bool needs { std.sys.Net, std.sys.Clock } {
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\nX-Bloodmist-Mode: direct\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
     if !send_raw_stream_bytes(mut slot, mut tls_rt, idx, std.bytes.of_str(head)) { return false }
     if !initial_data.is_empty() {
@@ -549,7 +549,7 @@ priv fn upgrade_slot_to_ws(
     headers_block: str
     room: str
     initial_text: str
-) -> bool needs { std.sys.Net, std.sys.Clock } {
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
     let .Some(ws_key) = header_value_from_block(headers_block, "sec-websocket-key") else {
         send_simple_err(mut slot, mut tls_rt, idx, "400 Bad Request", "{\"ok\":false,\"error\":\"missing_sec_websocket_key\"}\n")
         return false
@@ -591,7 +591,7 @@ priv fn realtime_pump_ws(
     mut hub: RealtimeHub
     mut sql_store: rowstore.RowStore
     now_ms: u64
-) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net, tls.Tls } {
     while !slot.rx.is_empty() {
         match ws_try_decode_frame(slot.rx.view_of()) {
             .NeedMore => return true
@@ -659,7 +659,7 @@ priv fn realtime_flush_outbox(
     mut poll: std.sys.Poller
     log_ring: LogRing
     now_ms: u64
-) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Poll, tls.Tls } {
     // 1. Fan out queued Durable Object room events to all WS & SSE subscribers in each room.
     if !hub.outbox.is_empty() {
         let events = std.mem.take(mut hub.outbox)

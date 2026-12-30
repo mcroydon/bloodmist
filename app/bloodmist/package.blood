@@ -8,7 +8,7 @@
 ///   - `bloodrow` (`pkg/engine` -> `rowstore`): in-process pure-Blood SQLite 3 database engine (zero sockets!)
 Package {
     name: "bloodmist"
-    version: "0.5.13"
+    version: "0.5.14"
     src: "."
     entry: "bloodmist.main"
     deps: [
@@ -16,7 +16,7 @@ Package {
             name: "h1"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodbal.git"
-                rev: "ea2dffa9097b2b5c0bef82ffc2470ee2f9099143"
+                rev: "99e015c870329439833523c9451e60282bac357e"
                 path: "pkg/h1"
             }
             caps: []
@@ -27,6 +27,12 @@ Package {
             caps: [.Fs]
         }
         Dep {
+            name: "tls.awslc"
+            source: .Blood
+            caps: [.Fs, .Random]
+            allow_ffi: true
+        }
+        Dep {
             name: "otel"
             source: .Blood
             caps: [.Clock, .Env, .Random]
@@ -35,7 +41,7 @@ Package {
             name: "store"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodkey.git"
-                rev: "e848a9fc85f454583a304ea751aecb5729ab2395"
+                rev: "6638238a534be8b5ccdb256d981e9503782e8bcf"
                 path: "pkg/store"
             }
             caps: [.Clock]
@@ -44,7 +50,7 @@ Package {
             name: "persist"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodkey.git"
-                rev: "e848a9fc85f454583a304ea751aecb5729ab2395"
+                rev: "6638238a534be8b5ccdb256d981e9503782e8bcf"
                 path: "pkg/persist"
             }
             caps: [.Clock, .Fs]
@@ -88,7 +94,7 @@ Package {
             name: "s3xml"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "43a85443eaaba43853e7bb064045def8893f0178"
+                rev: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
                 path: "pkg/s3xml"
             }
             caps: []
@@ -97,7 +103,7 @@ Package {
             name: "chunk"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "43a85443eaaba43853e7bb064045def8893f0178"
+                rev: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
                 path: "pkg/chunk"
             }
             caps: [.Clock, .Fs, .Net, .Random]
@@ -106,7 +112,7 @@ Package {
             name: "meta"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "43a85443eaaba43853e7bb064045def8893f0178"
+                rev: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
                 path: "pkg/meta"
             }
             caps: [.Clock, .Fs, .Net, .Random, .Stdio]
@@ -115,7 +121,7 @@ Package {
             name: "engine"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "43a85443eaaba43853e7bb064045def8893f0178"
+                rev: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
                 path: "pkg/engine"
             }
             caps: [.Clock, .Fs, .Net, .Random, .Stdio]
@@ -124,7 +130,7 @@ Package {
             name: "rowproto"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodrow.git"
-                rev: "2bafde84d6acc395dffffb7c29c5296b09a6e9c0"
+                rev: "026dd90fc8deab3624ba16de99b53f1fe4d26a6d"
                 path: "pkg/proto"
             }
             caps: []
@@ -133,7 +139,7 @@ Package {
             name: "rowstore"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodrow.git"
-                rev: "2bafde84d6acc395dffffb7c29c5296b09a6e9c0"
+                rev: "026dd90fc8deab3624ba16de99b53f1fe4d26a6d"
                 path: "pkg/engine"
             }
             caps: [.Clock, .Fs, .Net, .Random, .Stdio]

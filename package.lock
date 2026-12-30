@@ -22,8 +22,8 @@ Lock {
       name: "chunk"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.3.1"
-      commit: "43a85443eaaba43853e7bb064045def8893f0178"
-      hash: "blake3:19a8a624eed33890ce739f407c6bbaa4e0a33a3aad475b55b82f94345880ee1c"
+      commit: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
+      hash: "blake3:d237486f5dba251c4e89b6f8e8a3a40d2de1debc38620f8b73d2fc39c2d1b5ce"
       path: "pkg/chunk"
       deps: ["rs", "tls"]
       caps: [.Clock, .Fs, .Net, .Random]
@@ -51,8 +51,8 @@ Lock {
       name: "dispatch"
       url: "https://github.com/mcroydon/bloodkey.git"
       version: "0.1.0"
-      commit: "e848a9fc85f454583a304ea751aecb5729ab2395"
-      hash: "blake3:1ffbaa6f34cc9c380d6e706ab3fea02c9d98fd9db2abe49684b4dd505e66ea6d"
+      commit: "6638238a534be8b5ccdb256d981e9503782e8bcf"
+      hash: "blake3:358f8863f39989021f86ac56bf988bf2468f2976d2430f1b300ec1e1bb1b5cd7"
       path: "pkg/dispatch"
       deps: ["lua", "resp", "store"]
       caps: [.Clock]
@@ -60,18 +60,18 @@ Lock {
     LockedDep {
       name: "engine"
       url: "https://github.com/mcroydon/b4.git"
-      version: "0.3.4"
-      commit: "43a85443eaaba43853e7bb064045def8893f0178"
-      hash: "blake3:3340314d6501ae12556aec1a4dc78cbcd6473e05fe05d0c3dadf001b38dd06af"
+      version: "0.3.5"
+      commit: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
+      hash: "blake3:b8922a9ece33056069dd952b6caeb667007f43825e0bd998803f1c8b4f0afe6d"
       path: "pkg/engine"
-      deps: ["chunk", "meta", "rs", "s3xml", "sigv4"]
+      deps: ["chunk", "meta", "rs", "s3xml", "sigv4", "tls"]
       caps: [.Clock, .Fs, .Net, .Random, .Stdio]
     }
     LockedDep {
       name: "h1"
       url: "https://github.com/mcroydon/bloodbal.git"
       version: "0.4.1"
-      commit: "ea2dffa9097b2b5c0bef82ffc2470ee2f9099143"
+      commit: "99e015c870329439833523c9451e60282bac357e"
       hash: "blake3:7020c4062f8959bb8ee344e4ae64d06c0a70d461a1c9bc1e9e18d6f4e2de3030"
       path: "pkg/h1"
     }
@@ -115,9 +115,9 @@ Lock {
     LockedDep {
       name: "meta"
       url: "https://github.com/mcroydon/b4.git"
-      version: "0.3.4"
-      commit: "43a85443eaaba43853e7bb064045def8893f0178"
-      hash: "blake3:7689e9288082de18a207bbafdf41f02a62a03e581d573b7a57bc8d7bbba58aba"
+      version: "0.3.5"
+      commit: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
+      hash: "blake3:e9de8a6612cc8996f6e36882f2917fef7bd3aa310699c4dd81cc4a7d36da2acf"
       path: "pkg/meta"
       deps: ["bsqlite", "chunk", "rs", "s3xml"]
       caps: [.Clock, .Fs, .Net, .Random, .Stdio]
@@ -137,7 +137,7 @@ Lock {
       name: "persist"
       url: "https://github.com/mcroydon/bloodkey.git"
       version: "0.4.0"
-      commit: "e848a9fc85f454583a304ea751aecb5729ab2395"
+      commit: "6638238a534be8b5ccdb256d981e9503782e8bcf"
       hash: "blake3:8c99aa2ed191c5c5b9d667e11098a14bea389d48d57179d11d4cb5c6bbc6789a"
       path: "pkg/persist"
       deps: ["dispatch", "resp", "store"]
@@ -175,7 +175,7 @@ Lock {
       name: "resp"
       url: "https://github.com/mcroydon/bloodkey.git"
       version: "0.1.0"
-      commit: "e848a9fc85f454583a304ea751aecb5729ab2395"
+      commit: "6638238a534be8b5ccdb256d981e9503782e8bcf"
       hash: "blake3:7c77bd799214998f7a434d877acda3f25cd36c7f642f0a0c25d23f30bf8cd49f"
       path: "pkg/resp"
     }
@@ -183,16 +183,16 @@ Lock {
       name: "rowproto"
       url: "https://github.com/mcroydon/bloodrow.git"
       version: "0.2.0"
-      commit: "2bafde84d6acc395dffffb7c29c5296b09a6e9c0"
-      hash: "blake3:813cae83b204a716d4f662b1bff92ef4b036554eaff31e0bba6902e64f39fff4"
+      commit: "026dd90fc8deab3624ba16de99b53f1fe4d26a6d"
+      hash: "blake3:dcd8f20ecf67c46397033525eca4f3804096e09138fbf63c40671d0294e469bb"
       path: "pkg/proto"
     }
     LockedDep {
       name: "rowstore"
       url: "https://github.com/mcroydon/bloodrow.git"
       version: "0.3.0"
-      commit: "2bafde84d6acc395dffffb7c29c5296b09a6e9c0"
-      hash: "blake3:286ca72d9004d37ce81f8a0b6769e5c434a075e677d0ea566915e7d21ce6311a"
+      commit: "026dd90fc8deab3624ba16de99b53f1fe4d26a6d"
+      hash: "blake3:490cd003f5e0211a498edb1d2aa4055c1e304749905f246fe843312a4e16ebd3"
       path: "pkg/engine"
       deps: ["bsqlite", "rowproto", "tls"]
       caps: [.Clock, .Fs, .Net, .Random, .Stdio]
@@ -201,15 +201,15 @@ Lock {
       name: "rs"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
-      commit: "43a85443eaaba43853e7bb064045def8893f0178"
-      hash: "blake3:759a32ae4f9328d3ff6e5cb8300111c1453aef2b41e9668df86af0ea199568e0"
+      commit: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
+      hash: "blake3:1788bb5dc5f464e9acd4c73dabf41c812aa6edb9cad45577be4eaab11a9c6a53"
       path: "pkg/rs"
     }
     LockedDep {
       name: "s3xml"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
-      commit: "43a85443eaaba43853e7bb064045def8893f0178"
+      commit: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
       hash: "blake3:3386be517f36c933534ad8a5463da6ca7e3172e572b3e7982e34acde780fe38a"
       path: "pkg/s3xml"
     }
@@ -217,7 +217,7 @@ Lock {
       name: "sigv4"
       url: "https://github.com/mcroydon/b4.git"
       version: "0.2.0"
-      commit: "43a85443eaaba43853e7bb064045def8893f0178"
+      commit: "fdb1f22e86004e0f8125a40a2f8fc845a76e0029"
       hash: "blake3:93d6eb319e770b439d1bde61987c2062275586ee11bc495c7edb733a40eade8e"
       path: "pkg/sigv4"
     }
@@ -235,7 +235,7 @@ Lock {
       name: "store"
       url: "https://github.com/mcroydon/bloodkey.git"
       version: "0.1.0"
-      commit: "e848a9fc85f454583a304ea751aecb5729ab2395"
+      commit: "6638238a534be8b5ccdb256d981e9503782e8bcf"
       hash: "blake3:9a33efa5f4d92a214d37acebffc563583fb373b68ba16daba092812812571dbb"
       path: "pkg/store"
       caps: [.Clock]
@@ -249,6 +249,18 @@ Lock {
       hash: "blake3:e819c8b5ba13c7f8092233cdf04727fa7374ea8a5cf4ad6a2a654943867ce2b1"
       path: "pkg/tls"
       caps: [.Fs]
+    }
+    LockedDep {
+      name: "tls.awslc"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:98b8932e6a95c2ff68dc594a4225324963a6cd4fb8377d0703b2c62691bff8a5"
+      path: "pkg/tls/awslc"
+      deps: ["tls"]
+      caps: [.Fs, .Random]
+      allow_ffi: true
     }
     LockedDep {
       name: "web"
