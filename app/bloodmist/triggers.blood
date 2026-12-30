@@ -217,7 +217,7 @@ priv fn dispatch_trigger_to_app(
     app_name: str,
     headers_block: str,
     move body: Vec<u8>,
-) -> bool needs { hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls } {
+) -> bool needs { hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
     let dreq = daemon.DirectRequest {
         method: "POST",
         raw_target: "/v1/apps/${app_name}/run?raw=1",
@@ -310,7 +310,7 @@ priv fn triggers_poll(
     r2_store: std.sync.Mutex<engine.B4Store>,
     mut sql_store: rowstore.RowStore,
     now_ms: u64,
-) needs { hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls } {
+) needs { hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
     if now_ms < eng.next_poll_ms { return }
     eng.next_poll_ms = now_ms + 200u64
 

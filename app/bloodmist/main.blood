@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.14"
+priv const BLOODMIST_VERSION: str = "0.5.15"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const DEMO_MAX_REQ_BODY: u64 = 262_144u64
 priv const MAX_PLAYGROUND_BODY: u64 = 4_096u64
@@ -44,6 +44,7 @@ priv struct ClientSlot {
     wire_rx: std.bytes.Bytes
     wire_tx: std.bytes.Bytes
     rx: std.bytes.Bytes
+    h2: Option<http.H2Conn>
     last_active_ms: u64
     handshake_deadline_ms: u64
 }
@@ -63,6 +64,7 @@ priv fn ClientSlot.empty() -> ClientSlot {
         wire_rx: std.bytes.Bytes.new()
         wire_tx: std.bytes.Bytes.new()
         rx: std.bytes.Bytes.new()
+        h2: .None
         last_active_ms: 0u64
         handshake_deadline_ms: 0u64
     }
@@ -108,6 +110,7 @@ priv fn close_slot(
     slots[idx].wire_rx.clear()
     slots[idx].wire_tx.clear()
     slots[idx].rx.clear()
+    slots[idx].h2 = .None
     slots[idx].handshake_deadline_ms = 0u64
     if rfd >= 0i32 {
         let _ = try { std.sys.Poll.deregister(mut poll, rfd)?; true } catch { std.sys.IoError { .. } => false }
@@ -186,13 +189,17 @@ priv fn send_vectored_bounded(raw_fd: i32, head: [u8], body: [u8]) -> bool needs
     ok
 }
 
-priv fn send_direct_resp(
+priv fn send_direct_resp_stream(
     mut slot: ClientSlot
     mut tls_rt: TlsRuntime
     idx: u64
+    h2_stream_id: u32
     resp: daemon.DirectResponse
     keep_alive: bool
 ) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
+    if h2_stream_id > 0u32 {
+        return send_h2_direct_resp(mut slot, mut tls_rt, idx, h2_stream_id, resp)
+    }
     let conn_hdr = if keep_alive { "keep-alive" } else { "close" }
     let head = "HTTP/1.1 ${resp.status_line}\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.content_length}\r\nConnection: ${conn_hdr}\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\nVia: 1.1 bloodmist\r\n${resp.extra_headers}\r\n"
     let hb = std.bytes.of_str(head)
@@ -209,6 +216,16 @@ priv fn send_direct_resp(
         if !tls_seal_plain(mut tls_rt, idx, resp.body, mut slot.wire_tx) { return false }
     }
     flush_wire_tx(mut slot)
+}
+
+priv fn send_direct_resp(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    resp: daemon.DirectResponse
+    keep_alive: bool
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
+    send_direct_resp_stream(mut slot, mut tls_rt, idx, 0u32, resp, keep_alive)
 }
 
 priv fn send_simple_err(
@@ -280,7 +297,7 @@ priv fn handle_embedded_r2(
     method: str
     req_path: str
     body: [u8]
-) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, tls.Tls } {
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, tls.Tls, crypto.Crypto } {
     if req_path == "/r2" || req_path == "/r2/" {
         if method != "GET" { return json_resp(405u32, "405 Method Not Allowed", "{\"error\":\"method_not_allowed\"}\n") }
         let bks = r2_store.list_buckets()
@@ -438,7 +455,7 @@ priv fn handle_embedded_sql(
     method: str
     req_path: str
     body: [u8]
-) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net, crypto.Crypto } {
     if req_path == "/sql/databases" || req_path == "/sql/databases/" {
         if method == "GET" {
             let list = sql_store.list_dbs()
@@ -555,7 +572,7 @@ priv fn try_serve_one(
     mut otel_rt: OtelRuntime
     now_ms: u64
 ) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto
 } {
     if slot.in_flight || slot.rx.len() == 0u64 { return 0u8 }
 
@@ -656,6 +673,45 @@ priv fn try_serve_one(
     let headers_block = headers_to_block(rv_head, scratch_headers, slot.is_tls)
     slot.rx.consume(total_consume)
 
+    let parsed = ParsedReqFields {
+        method,
+        raw_target,
+        host,
+        headers_block,
+        in_tp,
+        in_ts,
+        body: move body,
+    }
+    serve_parsed_request(mut slot, mut tls_rt, idx, 0u32, keep_alive, move parsed, mut rt, mut shm_pool, bk_store, kv_persist, r2_store, mut sql_store, d1_compat, deploy_cfg, mut trig_eng, mut log_ring, mut rt_hub, rl_cfg, tls_stats, mut otel_rt, now_ms)
+}
+
+/// Serves one parsed HTTP/1.1 (`h2_stream_id == 0`) or HTTP/2 (`h2_stream_id > 0`) request.
+priv fn serve_parsed_request(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    h2_stream_id: u32
+    keep_alive: bool
+    move req: ParsedReqFields
+    mut rt: daemon.DirectRuntime
+    mut shm_pool: ShmWorkerPool
+    bk_store: std.sync.Mutex<store.Store>
+    kv_persist: std.sync.Mutex<KvPersistState>
+    r2_store: std.sync.Mutex<engine.B4Store>
+    mut sql_store: rowstore.RowStore
+    d1_compat: bool
+    deploy_cfg: DeployConfig
+    mut trig_eng: TriggerEngine
+    mut log_ring: LogRing
+    mut rt_hub: RealtimeHub
+    rl_cfg: RateLimitConfig
+    tls_stats: TlsStats
+    mut otel_rt: OtelRuntime
+    now_ms: u64
+) -> u8 needs {
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto
+} {
+    let ParsedReqFields { method, raw_target, host, headers_block, in_tp, in_ts, body } = move req
     let (req_path, req_query) = daemon.split_target(raw_target)
     let (otel_sp, child_tp) = otel_start_req(mut otel_rt, OtelReqInfo {
         method: method.clone(),
@@ -666,7 +722,7 @@ priv fn try_serve_one(
         tracestate: in_ts,
     })
 
-    // Built-in Prometheus /metrics exposition unifying KV, R2, SQL, Petard microVMs, and TLS 1.3
+    // Built-in Prometheus /metrics exposition unifying KV, R2, SQL, Petard microVMs, TLS 1.3 & HTTP/2
     if method == "GET" && req_path == "/metrics" {
         let now_w = store.now_wall_ms()
         let (kv_keys, kv_hits, kv_misses) = bk_store.with { mut st =>
@@ -678,7 +734,7 @@ priv fn try_serve_one(
         let tls_en = if tls_stats.enabled { 1u64 } else { 0u64 }
         let eff_workers = if shm_pool.channels.len() > 0u64 { shm_pool.channels.len() } else { rt.pool_slots }
         let ds = rt.dirty_stats()
-        let prom = "# HELP bloodmist_vm_runs_total Total Petard hardware microVM executions.\n# TYPE bloodmist_vm_runs_total counter\nbloodmist_vm_runs_total ${rt.metrics.total_runs}\n# HELP bloodmist_snapshot_incremental_restores_total Dirty-page incremental microVM snapshot restores.\n# TYPE bloodmist_snapshot_incremental_restores_total counter\nbloodmist_snapshot_incremental_restores_total ${ds.incremental_restores}\n# HELP bloodmist_snapshot_dirty_pages_last Dirty guest pages restored on last incremental reset.\n# TYPE bloodmist_snapshot_dirty_pages_last gauge\nbloodmist_snapshot_dirty_pages_last ${ds.last_dirty_pages}\n# HELP bloodmist_snapshot_bytes_saved_total Guest RAM bytes skipped by dirty-page incremental restore.\n# TYPE bloodmist_snapshot_bytes_saved_total counter\nbloodmist_snapshot_bytes_saved_total ${ds.total_bytes_saved}\n# HELP bloodmist_pool_workers Active multi-core microVM worker slots.\n# TYPE bloodmist_pool_workers gauge\nbloodmist_pool_workers ${eff_workers}\n# HELP bloodmist_shm_dispatched_total Requests dispatched across lock-free mmap SHM worker pool.\n# TYPE bloodmist_shm_dispatched_total counter\nbloodmist_shm_dispatched_total ${shm_pool.dispatched_total}\n# HELP bloodmist_shm_storage_rpcs_total Bidirectional KV/R2/SQL storage RPCs served over SHM.\n# TYPE bloodmist_shm_storage_rpcs_total counter\nbloodmist_shm_storage_rpcs_total ${shm_pool.storage_rpcs_total}\n# HELP bloodmist_kv_keys Current embedded bloodkey key count.\n# TYPE bloodmist_kv_keys gauge\nbloodmist_kv_keys ${kv_keys}\n# HELP bloodmist_kv_saves_total Embedded bloodkey BKDB atomic disk snapshots saved.\n# TYPE bloodmist_kv_saves_total counter\nbloodmist_kv_saves_total ${kv_saves}\n# HELP bloodmist_kv_hits_total Embedded bloodkey hits.\n# TYPE bloodmist_kv_hits_total counter\nbloodmist_kv_hits_total ${kv_hits}\n# HELP bloodmist_kv_misses_total Embedded bloodkey misses.\n# TYPE bloodmist_kv_misses_total counter\nbloodmist_kv_misses_total ${kv_misses}\n# HELP bloodmist_r2_objects Current embedded b4 object count.\n# TYPE bloodmist_r2_objects gauge\nbloodmist_r2_objects ${r2_st.objects}\n# HELP bloodmist_r2_bytes Total embedded b4 stored bytes.\n# TYPE bloodmist_r2_bytes gauge\nbloodmist_r2_bytes ${r2_st.total_bytes}\n# HELP bloodmist_r2_scrub_repairs_total Bit-rotted shards healed by b4 scrubber.\n# TYPE bloodmist_r2_scrub_repairs_total counter\nbloodmist_r2_scrub_repairs_total ${r2_st.scrub_repairs_total}\n# HELP bloodmist_sql_databases Current embedded bloodrow SQLite databases.\n# TYPE bloodmist_sql_databases gauge\nbloodmist_sql_databases ${sql_st.databases}\n# HELP bloodmist_sql_queries_total Total embedded bloodrow SQL queries.\n# TYPE bloodmist_sql_queries_total counter\nbloodmist_sql_queries_total ${sql_st.queries_total}\n# HELP bloodmist_sql_compacted_ops_total Replicated bloodrow op-log entries compacted.\n# TYPE bloodmist_sql_compacted_ops_total counter\nbloodmist_sql_compacted_ops_total ${sql_st.compacted_ops_total}\n# HELP bloodmist_tls_enabled Whether native TLS 1.3 termination is active.\n# TYPE bloodmist_tls_enabled gauge\nbloodmist_tls_enabled ${tls_en}\n# HELP bloodmist_tls_handshakes_completed_total Completed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_completed_total counter\nbloodmist_tls_handshakes_completed_total ${tls_stats.handshakes_completed}\n# HELP bloodmist_tls_handshakes_failed_total Failed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_failed_total counter\nbloodmist_tls_handshakes_failed_total ${tls_stats.handshakes_failed}\n# HELP bloodmist_cron_runs_total Scheduled cron trigger executions.\n# TYPE bloodmist_cron_runs_total counter\nbloodmist_cron_runs_total ${trig_eng.stats.cron_runs_total}\n# HELP bloodmist_queue_enqueued_total Messages enqueued into bloodkey Streams.\n# TYPE bloodmist_queue_enqueued_total counter\nbloodmist_queue_enqueued_total ${trig_eng.stats.queue_enqueued_total}\n# HELP bloodmist_queue_processed_total Queue messages processed by microVM workers.\n# TYPE bloodmist_queue_processed_total counter\nbloodmist_queue_processed_total ${trig_eng.stats.queue_processed_total}\n# HELP bloodmist_rate_limited_total Requests rejected with HTTP 429.\n# TYPE bloodmist_rate_limited_total counter\nbloodmist_rate_limited_total ${trig_eng.stats.rate_limited_total}\n# HELP bloodmist_do_actors_active Active Durable Object actors loaded in memory.\n# TYPE bloodmist_do_actors_active gauge\nbloodmist_do_actors_active ${rt_hub.actors.len()}\n# HELP bloodmist_do_ops_total Total Durable Object single-writer actor operations.\n# TYPE bloodmist_do_ops_total counter\nbloodmist_do_ops_total ${rt_hub.do_ops_total}\n# HELP bloodmist_do_broadcasts_total Total Durable Object room fan-out broadcasts.\n# TYPE bloodmist_do_broadcasts_total counter\nbloodmist_do_broadcasts_total ${rt_hub.do_broadcasts_total}\n# HELP bloodmist_ws_connections_active Active RFC 6455 WebSocket connections.\n# TYPE bloodmist_ws_connections_active gauge\nbloodmist_ws_connections_active ${rt_hub.ws_connections_active}\n# HELP bloodmist_sse_connections_active Active Server-Sent Events streams.\n# TYPE bloodmist_sse_connections_active gauge\nbloodmist_sse_connections_active ${rt_hub.sse_connections_active}\n"
+        let prom = "# HELP bloodmist_vm_runs_total Total Petard hardware microVM executions.\n# TYPE bloodmist_vm_runs_total counter\nbloodmist_vm_runs_total ${rt.metrics.total_runs}\n# HELP bloodmist_snapshot_incremental_restores_total Dirty-page incremental microVM snapshot restores.\n# TYPE bloodmist_snapshot_incremental_restores_total counter\nbloodmist_snapshot_incremental_restores_total ${ds.incremental_restores}\n# HELP bloodmist_snapshot_dirty_pages_last Dirty guest pages restored on last incremental reset.\n# TYPE bloodmist_snapshot_dirty_pages_last gauge\nbloodmist_snapshot_dirty_pages_last ${ds.last_dirty_pages}\n# HELP bloodmist_snapshot_bytes_saved_total Guest RAM bytes skipped by dirty-page incremental restore.\n# TYPE bloodmist_snapshot_bytes_saved_total counter\nbloodmist_snapshot_bytes_saved_total ${ds.total_bytes_saved}\n# HELP bloodmist_pool_workers Active multi-core microVM worker slots.\n# TYPE bloodmist_pool_workers gauge\nbloodmist_pool_workers ${eff_workers}\n# HELP bloodmist_shm_dispatched_total Requests dispatched across lock-free mmap SHM worker pool.\n# TYPE bloodmist_shm_dispatched_total counter\nbloodmist_shm_dispatched_total ${shm_pool.dispatched_total}\n# HELP bloodmist_shm_storage_rpcs_total Bidirectional KV/R2/SQL storage RPCs served over SHM.\n# TYPE bloodmist_shm_storage_rpcs_total counter\nbloodmist_shm_storage_rpcs_total ${shm_pool.storage_rpcs_total}\n# HELP bloodmist_kv_keys Current embedded bloodkey key count.\n# TYPE bloodmist_kv_keys gauge\nbloodmist_kv_keys ${kv_keys}\n# HELP bloodmist_kv_saves_total Embedded bloodkey BKDB atomic disk snapshots saved.\n# TYPE bloodmist_kv_saves_total counter\nbloodmist_kv_saves_total ${kv_saves}\n# HELP bloodmist_kv_hits_total Embedded bloodkey hits.\n# TYPE bloodmist_kv_hits_total counter\nbloodmist_kv_hits_total ${kv_hits}\n# HELP bloodmist_kv_misses_total Embedded bloodkey misses.\n# TYPE bloodmist_kv_misses_total counter\nbloodmist_kv_misses_total ${kv_misses}\n# HELP bloodmist_r2_objects Current embedded b4 object count.\n# TYPE bloodmist_r2_objects gauge\nbloodmist_r2_objects ${r2_st.objects}\n# HELP bloodmist_r2_bytes Total embedded b4 stored bytes.\n# TYPE bloodmist_r2_bytes gauge\nbloodmist_r2_bytes ${r2_st.total_bytes}\n# HELP bloodmist_r2_scrub_repairs_total Bit-rotted shards healed by b4 scrubber.\n# TYPE bloodmist_r2_scrub_repairs_total counter\nbloodmist_r2_scrub_repairs_total ${r2_st.scrub_repairs_total}\n# HELP bloodmist_sql_databases Current embedded bloodrow SQLite databases.\n# TYPE bloodmist_sql_databases gauge\nbloodmist_sql_databases ${sql_st.databases}\n# HELP bloodmist_sql_queries_total Total embedded bloodrow SQL queries.\n# TYPE bloodmist_sql_queries_total counter\nbloodmist_sql_queries_total ${sql_st.queries_total}\n# HELP bloodmist_sql_compacted_ops_total Replicated bloodrow op-log entries compacted.\n# TYPE bloodmist_sql_compacted_ops_total counter\nbloodmist_sql_compacted_ops_total ${sql_st.compacted_ops_total}\n# HELP bloodmist_tls_enabled Whether native TLS 1.3 termination is active.\n# TYPE bloodmist_tls_enabled gauge\nbloodmist_tls_enabled ${tls_en}\n# HELP bloodmist_tls_handshakes_completed_total Completed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_completed_total counter\nbloodmist_tls_handshakes_completed_total ${tls_stats.handshakes_completed}\n# HELP bloodmist_tls_handshakes_failed_total Failed TLS 1.3 handshakes.\n# TYPE bloodmist_tls_handshakes_failed_total counter\nbloodmist_tls_handshakes_failed_total ${tls_stats.handshakes_failed}\n# HELP bloodmist_h2_connections_total Total HTTP/2 connections accepted (h2 ALPN + h2c).\n# TYPE bloodmist_h2_connections_total counter\nbloodmist_h2_connections_total ${tls_stats.h2_connections_total}\n# HELP bloodmist_h2_requests_total Total HTTP/2 requests served.\n# TYPE bloodmist_h2_requests_total counter\nbloodmist_h2_requests_total ${tls_stats.h2_requests_total}\n# HELP bloodmist_cron_runs_total Scheduled cron trigger executions.\n# TYPE bloodmist_cron_runs_total counter\nbloodmist_cron_runs_total ${trig_eng.stats.cron_runs_total}\n# HELP bloodmist_queue_enqueued_total Messages enqueued into bloodkey Streams.\n# TYPE bloodmist_queue_enqueued_total counter\nbloodmist_queue_enqueued_total ${trig_eng.stats.queue_enqueued_total}\n# HELP bloodmist_queue_processed_total Queue messages processed by microVM workers.\n# TYPE bloodmist_queue_processed_total counter\nbloodmist_queue_processed_total ${trig_eng.stats.queue_processed_total}\n# HELP bloodmist_rate_limited_total Requests rejected with HTTP 429.\n# TYPE bloodmist_rate_limited_total counter\nbloodmist_rate_limited_total ${trig_eng.stats.rate_limited_total}\n# HELP bloodmist_do_actors_active Active Durable Object actors loaded in memory.\n# TYPE bloodmist_do_actors_active gauge\nbloodmist_do_actors_active ${rt_hub.actors.len()}\n# HELP bloodmist_do_ops_total Total Durable Object single-writer actor operations.\n# TYPE bloodmist_do_ops_total counter\nbloodmist_do_ops_total ${rt_hub.do_ops_total}\n# HELP bloodmist_do_broadcasts_total Total Durable Object room fan-out broadcasts.\n# TYPE bloodmist_do_broadcasts_total counter\nbloodmist_do_broadcasts_total ${rt_hub.do_broadcasts_total}\n# HELP bloodmist_ws_connections_active Active RFC 6455 WebSocket connections.\n# TYPE bloodmist_ws_connections_active gauge\nbloodmist_ws_connections_active ${rt_hub.ws_connections_active}\n# HELP bloodmist_sse_connections_active Active Server-Sent Events streams.\n# TYPE bloodmist_sse_connections_active gauge\nbloodmist_sse_connections_active ${rt_hub.sse_connections_active}\n"
         let pb = std.bytes.of_str(prom)
         let bv = Vec.with_capacity<u8>(pb.len())
         for i in 0u64..pb.len() { bv.push(pb[i]) }
@@ -691,16 +747,16 @@ priv fn try_serve_one(
             content_length: pb.len()
             is_head: false
         }
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "metrics", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
-    // Built-in embedded TLS 1.3 telemetry endpoint
+    // Built-in embedded TLS 1.3 + HTTP/2 + AWS-LC Crypto telemetry endpoint
     if method == "GET" && req_path == "/v1/tls/stats" {
         let en = if tls_stats.enabled { "true" } else { "false" }
-        let j = "{\"backend\":\"blood-tls-awslc\",\"mode\":\"direct\",\"tls_enabled\":${en},\"tls_version\":\"1.3\",\"tls_handshakes_completed\":${tls_stats.handshakes_completed},\"tls_handshakes_failed\":${tls_stats.handshakes_failed}}\n"
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        let j = "{\"backend\":\"blood-tls-awslc\",\"crypto_backend\":\"blood-crypto-awslc\",\"http2\":true,\"mode\":\"direct\",\"tls_enabled\":${en},\"tls_version\":\"1.3\",\"tls_handshakes_completed\":${tls_stats.handshakes_completed},\"tls_handshakes_failed\":${tls_stats.handshakes_failed},\"h2_connections_total\":${tls_stats.h2_connections_total},\"h2_requests_total\":${tls_stats.h2_requests_total}}\n"
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "tls", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -729,7 +785,7 @@ priv fn try_serve_one(
             content_length: sb.len()
             is_head: false
         }
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "kv", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -738,7 +794,7 @@ priv fn try_serve_one(
         let (saves_n, snap_b) = kv_persist.with { kp => (kp.saves_total, kp.last_bytes) }
         let ok_s = if ok { "true" } else { "false" }
         let j = "{\"ok\":${ok_s},\"saves_total\":${saves_n},\"snapshot_bytes\":${snap_b}}\n"
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(if ok { 200u32 } else { 400u32 }, if ok { "200 OK" } else { "400 Bad Request" }, j), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(if ok { 200u32 } else { 400u32 }, if ok { "200 OK" } else { "400 Bad Request" }, j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, if ok { 200u32 } else { 400u32 }, "kv_save", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -748,11 +804,16 @@ priv fn try_serve_one(
         let lim = parse_query_u64(req_query, "limit")
         let since = parse_query_u64(req_query, "since")
         let j = log_ring_render_json(log_ring, lim, since)
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "logs", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if method == "GET" && req_path == "/v1/logs/stream" {
+        if h2_stream_id > 0u32 {
+            let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(426u32, "426 Upgrade Required", "{\"error\":\"sse_requires_http11\"}\n"), true)
+            otel_finish_req(mut otel_rt, move otel_sp, 426u32, "logs_sse", now_ms)
+            return if sent_ok { 1u8 } else { 2u8 }
+        }
         let since = parse_query_u64(req_query, "since")
         let ok_sse = upgrade_slot_to_sse(mut slot, mut tls_rt, idx, mut rt_hub, "logs", "ready", "{\"ok\":true,\"stream\":\"logs\",\"next_seq\":${log_ring.next_seq}}", since)
         otel_finish_req(mut otel_rt, move otel_sp, if ok_sse { 200u32 } else { 500u32 }, "logs_sse", now_ms)
@@ -762,11 +823,16 @@ priv fn try_serve_one(
     // Built-in Durable Objects, RFC 6455 WebSocket & SSE endpoints
     if method == "GET" && req_path == "/v1/do/stats" {
         let j = "{\"ok\":true,\"actors_active\":${rt_hub.actors.len()},\"ws_connections_active\":${rt_hub.ws_connections_active},\"ws_connections_total\":${rt_hub.ws_connections_total},\"ws_messages_in_total\":${rt_hub.ws_messages_in_total},\"ws_messages_out_total\":${rt_hub.ws_messages_out_total},\"sse_connections_active\":${rt_hub.sse_connections_active},\"sse_connections_total\":${rt_hub.sse_connections_total},\"sse_events_sent_total\":${rt_hub.sse_events_sent_total},\"do_ops_total\":${rt_hub.do_ops_total},\"do_broadcasts_total\":${rt_hub.do_broadcasts_total}}\n"
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "do_stats", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if method == "GET" && req_path == "/ws/echo" {
+        if h2_stream_id > 0u32 {
+            let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(426u32, "426 Upgrade Required", "{\"error\":\"websocket_requires_http11\"}\n"), true)
+            otel_finish_req(mut otel_rt, move otel_sp, 426u32, "ws_echo", now_ms)
+            return if sent_ok { 1u8 } else { 2u8 }
+        }
         let ok_ws = upgrade_slot_to_ws(mut slot, mut tls_rt, idx, mut rt_hub, headers_block, "echo", "")
         otel_finish_req(mut otel_rt, move otel_sp, if ok_ws { 101u32 } else { 400u32 }, "ws_echo", now_ms)
         return if ok_ws { 4u8 } else { 2u8 }
@@ -774,6 +840,11 @@ priv fn try_serve_one(
     if parse_do_route(req_path) is .Some(do_route) {
         let actor_key = "${do_route.cls}/${do_route.id}"
         if method == "GET" && do_route.act == "events" {
+            if h2_stream_id > 0u32 {
+                let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(426u32, "426 Upgrade Required", "{\"error\":\"sse_requires_http11\"}\n"), true)
+                otel_finish_req(mut otel_rt, move otel_sp, 426u32, "do_sse", now_ms)
+                return if sent_ok { 1u8 } else { 2u8 }
+            }
             let aidx = do_find_or_load_actor(mut rt_hub, mut sql_store, actor_key, now_ms)
             let snap = do_actor_json(rt_hub.actors[aidx], "state", "")
             let ok_sse = upgrade_slot_to_sse(mut slot, mut tls_rt, idx, mut rt_hub, "do:${actor_key}", "state", snap, 0u64)
@@ -781,6 +852,11 @@ priv fn try_serve_one(
             return if ok_sse { 4u8 } else { 2u8 }
         }
         if method == "GET" && do_route.act == "ws" {
+            if h2_stream_id > 0u32 {
+                let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(426u32, "426 Upgrade Required", "{\"error\":\"websocket_requires_http11\"}\n"), true)
+                otel_finish_req(mut otel_rt, move otel_sp, 426u32, "do_ws", now_ms)
+                return if sent_ok { 1u8 } else { 2u8 }
+            }
             let aidx = do_find_or_load_actor(mut rt_hub, mut sql_store, actor_key, now_ms)
             let snap = do_actor_json(rt_hub.actors[aidx], "state", "")
             let ok_ws = upgrade_slot_to_ws(mut slot, mut tls_rt, idx, mut rt_hub, headers_block, actor_key, snap)
@@ -789,7 +865,7 @@ priv fn try_serve_one(
         }
         let resp = handle_do_http(mut rt_hub, mut sql_store, do_route, method, body, now_ms)
         let sc = resp.status_code
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "do", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -802,7 +878,7 @@ priv fn try_serve_one(
         let inproc_s = if hv.supports_inproc_pool() { "true" } else { "false" }
         let ds = rt.dirty_stats()
         let j = "{\"ok\":true,\"mode\":\"${pool_mode}\",\"workers\":${eff_w},\"shm_workers\":${shm_n},\"inproc_pool_slots\":${rt.pool_slots},\"supports_inproc_pool\":${inproc_s},\"shm_dispatched_total\":${shm_pool.dispatched_total},\"shm_storage_rpcs_total\":${shm_pool.storage_rpcs_total},\"shm_parallel_peak\":${shm_pool.parallel_peak},\"shm_inflight\":${shm_pool.inflight},\"dirty_incremental_restores\":${ds.incremental_restores},\"dirty_last_pages\":${ds.last_dirty_pages},\"dirty_total_pages\":${ds.total_pages},\"dirty_bytes_saved\":${ds.total_bytes_saved}}\n"
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "pool", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -812,21 +888,21 @@ priv fn try_serve_one(
     if method == "GET" && (req_path == "/v1/r2/stats" || req_path == "/r2/_b4/health") {
         let st = r2_store.with { r2 => r2.stats() }
         let j = "{\"ok\":true,\"backend\":\"b4-embedded\",\"mode\":\"direct\",\"buckets\":${st.buckets},\"objects\":${st.objects},\"total_bytes\":${st.total_bytes},\"rs_repairs_total\":${st.rs_repairs_total},\"scrub_runs_total\":${st.scrub_runs_total},\"scrub_shards_checked\":${st.scrub_shards_checked},\"scrub_repairs_total\":${st.scrub_repairs_total},\"rebalance_runs_total\":${st.rebalance_runs_total},\"rebalance_shards_moved\":${st.rebalance_shards_moved},\"stripe_bytes\":${st.stripe_bytes}}\n"
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "r2", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if method == "POST" && (req_path == "/v1/r2/scrub" || req_path == "/r2/_b4/scrub") {
         let rep = r2_store.with { mut r2 => r2.scrub_all() }
         let j = "{\"ok\":true,\"objects_scrubbed\":${rep.objects_scrubbed},\"shards_checked\":${rep.shards_checked},\"corrupt_shards\":${rep.corrupt_shards},\"repaired_shards\":${rep.repaired_shards}}\n"
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "r2_scrub", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if req_path == "/r2" || req_path.starts_with("/r2/") {
         let resp = r2_store.with { mut r2 => handle_embedded_r2(mut r2, method, req_path, body) }
         let sc = resp.status_code
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "r2", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -834,7 +910,7 @@ priv fn try_serve_one(
     // Consensus status endpoint (matches distributed `/consensus/health` routed to 3-node `bloodpact` VSR+PAR quorum)
     if method == "GET" && req_path == "/consensus/health" {
         let j = "{\"ok\":true,\"mode\":\"direct\",\"consensus\":\"single-node-embedded\",\"shards\":1,\"note\":\"Run deploy/cluster-up.sh for 3-node bloodpact VSR+PAR Peer mTLS 1.3 consensus\"}\n"
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "consensus", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -845,14 +921,14 @@ priv fn try_serve_one(
         let st = sql_store.stats()
         let d1_f = if d1_compat { "true" } else { "false" }
         let j = "{\"ok\":true,\"backend\":\"bloodrow-embedded\",\"mode\":\"direct\",\"d1_compat\":${d1_f},\"databases\":${st.databases},\"queries_total\":${st.queries_total},\"writes_total\":${st.writes_total},\"snapshots_total\":${st.snapshots_total},\"wal_frames_replicated\":${st.wal_frames_replicated},\"compacted_ops_total\":${st.compacted_ops_total},\"stmt_cache_hits\":${st.stmt_cache_hits},\"stmt_cache_misses\":${st.stmt_cache_misses},\"max_db_bytes\":${sql_store.config.max_db_bytes}}\n"
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "sql", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
     if req_path == "/sql/databases" || req_path.starts_with("/sql/databases/") {
         let resp = handle_embedded_sql(mut sql_store, method, req_path, body)
         let sc = resp.status_code
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "sql", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -863,7 +939,7 @@ priv fn try_serve_one(
             d1_err(404u32, "404 Not Found", 7404u32, "Cloudflare D1 compatibility API is disabled; restart bloodmist with --d1-compat to enable it.")
         }
         let sc = resp.status_code
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "d1", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -878,7 +954,7 @@ priv fn try_serve_one(
             trigger_engine_sync_crons(mut trig_eng, rt, now_ms)
         }
         let sc = resp.status_code
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "deploy", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -891,7 +967,7 @@ priv fn try_serve_one(
             trigger_engine_sync_crons(mut trig_eng, rt, now_ms)
         }
         let sc = resp.status_code
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "deploy", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -902,7 +978,7 @@ priv fn try_serve_one(
             trigger_engine_sync_crons(mut trig_eng, rt, now_ms)
         }
         let sc = resp.status_code
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "deploy", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -910,7 +986,7 @@ priv fn try_serve_one(
     // Triggers & Queues telemetry + `bloodkey` Stream Queue publish/inspect endpoints
     if method == "GET" && req_path == "/v1/triggers/stats" {
         let j = "{\"ok\":true,\"scheduled_crons\":${trig_eng.crons.len()},\"cron_runs_total\":${trig_eng.stats.cron_runs_total},\"cron_errors_total\":${trig_eng.stats.cron_errors_total},\"queue_enqueued_total\":${trig_eng.stats.queue_enqueued_total},\"queue_processed_total\":${trig_eng.stats.queue_processed_total},\"queue_errors_total\":${trig_eng.stats.queue_errors_total},\"rate_limited_total\":${trig_eng.stats.rate_limited_total}}\n"
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(200u32, "200 OK", j), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(200u32, "200 OK", j), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 200u32, "triggers", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -928,14 +1004,14 @@ priv fn try_serve_one(
             json_resp(405u32, "405 Method Not Allowed", "{\"ok\":false,\"error\":\"method_not_allowed\"}\n")
         }
         let sc = resp.status_code
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, sc, "queues", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
     // Enforce tight 4 KiB code cap on the zero-capability hardware-microVM Lua Playground
     if (req_path == "/api/playground" || req_path == "/v1/apps/lua_playground/run") && body.len() > MAX_PLAYGROUND_BODY {
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, json_resp(413u32, "413 Content Too Large", "{\"ok\":false,\"error\":\"playground_script_too_large\",\"max_bytes\":4096}\n"), keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, json_resp(413u32, "413 Content Too Large", "{\"ok\":false,\"error\":\"playground_script_too_large\",\"max_bytes\":4096}\n"), keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 413u32, "playground", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
@@ -961,13 +1037,13 @@ priv fn try_serve_one(
             content_length: rbb.len(),
             is_head: false,
         }
-        let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, rl_resp, keep_alive)
+        let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, rl_resp, keep_alive)
         otel_finish_req(mut otel_rt, move otel_sp, 429u32, "ratelimit", now_ms)
         return if sent_ok && keep_alive { 1u8 } else { 2u8 }
     }
 
     // Direct Blood-to-Blood dispatch:
-    //   1. When `--workers N` SHM pool is active (macOS HVF), offload BOTH stateless AND stateful
+    //   1. When `--workers N` SHM pool is active (macOS HVF) on HTTP/1.1, offload BOTH stateless AND stateful
     //      (KV/R2/SQL via bidirectional SHM RPC!) microVMs non-blockingly across all N child HVF
     //      processes!
     //   2. Otherwise execute inline in `rt.dispatch_with_storage` (on Linux KVM this round-robins
@@ -980,7 +1056,7 @@ priv fn try_serve_one(
         headers_block: headers_block
         body: move body
     }
-    if shm_pool_can_offload(shm_pool, rt, host, req_path) {
+    if h2_stream_id == 0u32 && shm_pool_can_offload(shm_pool, rt, host, req_path) {
         let smeta = ShmSubmitMeta {
             client_idx: idx
             keep_alive
@@ -1099,7 +1175,7 @@ priv fn try_serve_one(
     if !child_tp.is_empty() {
         dresp.extra_headers = "${dresp.extra_headers}traceparent: ${child_tp}\r\n"
     }
-    let sent_ok = send_direct_resp(mut slot, mut tls_rt, idx, dresp, keep_alive)
+    let sent_ok = send_direct_resp_stream(mut slot, mut tls_rt, idx, h2_stream_id, dresp, keep_alive)
     otel_finish_req(mut otel_rt, move otel_sp, sc, "petard", now_ms)
     if sent_ok && keep_alive { 1u8 } else { 2u8 }
 }
@@ -1127,7 +1203,7 @@ priv struct DirectOpts {
 }
 
 priv fn run_direct(opts: DirectOpts) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, tls.Tls
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, tls.Tls, crypto.Crypto
 } {
     let config_path = opts.config_path
     let bind_override = opts.bind_override
@@ -1292,7 +1368,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     let dev_watcher = dev_watcher_init(opts.dev_mode && !opts.demo_mode, config_path, rt, init_now_ms)
     let trig_eng = trigger_engine_new(rt, init_now_ms)
     let rl_cfg = RateLimitConfig { global_rps: opts.rate_limit_rps, global_rpm: eff_rl_rpm }
-    let tls_stats = TlsStats { enabled: tls_enabled, handshakes_completed: 0u64, handshakes_failed: 0u64 }
+    let tls_stats = TlsStats { enabled: tls_enabled, handshakes_completed: 0u64, handshakes_failed: 0u64, h2_connections_total: 0u64, h2_requests_total: 0u64 }
     let otel_rt = otel_from_env(BLOODMIST_VERSION)
 
     let scheme = if tls_enabled { "https" } else { "http" }
@@ -1372,6 +1448,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                                 slots[si].wire_rx.clear()
                                 slots[si].wire_tx.clear()
                                 slots[si].rx.clear()
+                                slots[si].h2 = .None
                                 slots[si].last_active_ms = now_ms
                                 slots[si].handshake_deadline_ms = if tls_enabled { now_ms + tls_hs_timeout_ms } else { 0u64 }
                                 if tls_enabled {
@@ -1448,11 +1525,27 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                         .NeedMore => {
                             if !flush_wire_tx(mut slots[si]) { dead = true }
                         }
-                        .Established => {
+                        .EstablishedH1 => {
                             slots[si].tls_handshaking = false
                             slots[si].handshake_deadline_ms = 0u64
                             tls_stats.handshakes_completed = tls_stats.handshakes_completed + 1u64
                             if !flush_wire_tx(mut slots[si]) { dead = true }
+                        }
+                        .EstablishedH2 => {
+                            slots[si].tls_handshaking = false
+                            slots[si].handshake_deadline_ms = 0u64
+                            tls_stats.handshakes_completed = tls_stats.handshakes_completed + 1u64
+                            if !flush_wire_tx(mut slots[si]) {
+                                dead = true
+                            } else {
+                                match h2_open_client_conn(mut slots[si], mut tls_rt, si, req_guard.max_body) {
+                                    .Some(c) => {
+                                        slots[si].h2 = .Some(move c)
+                                        tls_stats.h2_connections_total = tls_stats.h2_connections_total + 1u64
+                                    }
+                                    .None => { dead = true }
+                                }
+                            }
                         }
                         .Failed => {
                             tls_stats.handshakes_failed = tls_stats.handshakes_failed + 1u64
@@ -1491,20 +1584,72 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
                         // SSE connection stays open until peer hangup/error; discard any unexpected inbound bytes.
                         if !slots[si].rx.is_empty() { slots[si].rx.clear() }
                     } else {
-                        while !close_after {
-                            let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, mut shm_pool, bk_store, kv_persist, r2_store, mut sql_store, d1_compat, deploy_cfg, mut trig_eng, mut log_ring, mut rt_hub, rl_cfg, req_guard, tls_stats, mut otel_rt, now_ms)
-                            if st == 0u8 || st == 3u8 { break }
-                            else if st == 4u8 {
-                                slots[si].last_active_ms = now_ms
-                                if slots[si].mode == SLOT_MODE_WS && !slots[si].rx.is_empty() {
-                                    if !realtime_pump_ws(mut slots[si], mut tls_rt, si, mut rt_hub, mut sql_store, now_ms) {
-                                        close_after = true
+                        // Detect cleartext HTTP/2 (`h2c` prior knowledge) on plain sockets.
+                        let wait_h2_preface = false
+                        if slots[si].h2.is_none() && !slots[si].is_tls && !slots[si].rx.is_empty() {
+                            if h2_has_full_preface(slots[si].rx.view_of()) {
+                                match h2_open_client_conn(mut slots[si], mut tls_rt, si, req_guard.max_body) {
+                                    .Some(c) => {
+                                        slots[si].h2 = .Some(move c)
+                                        tls_stats.h2_connections_total = tls_stats.h2_connections_total + 1u64
                                     }
+                                    .None => { close_after = true }
                                 }
-                                break
+                            } else if h2_is_preface_prefix(slots[si].rx.view_of()) {
+                                wait_h2_preface = true
                             }
-                            else if st == 1u8 { slots[si].last_active_ms = now_ms }
-                            else { close_after = true }
+                        }
+
+                        if !close_after && slots[si].h2.is_some() {
+                            while !close_after && !slots[si].rx.is_empty() {
+                                let rx_copy = std.bytes.Bytes.with_capacity(slots[si].rx.len())
+                                rx_copy.push_bytes(slots[si].rx.view_of())
+                                let src = rx_copy.view_of()
+                                let at = 0u64
+                                let h2_out = std.bytes.Bytes.with_capacity(256u64)
+                                let taken_h2 = std.mem.replace(mut slots[si].h2, .None)
+                                let .Some(hc) = move taken_h2 else { break }
+                                let ev_res: Result<Option<http.H2Event>, http.H2Error> = try {
+                                    .Ok(hc.receive(src, mut at, mut h2_out)?)
+                                } catch { e => .Err(e) }
+                                slots[si].h2 = .Some(move hc)
+                                if at > 0u64 {
+                                    slots[si].rx.consume(at)
+                                    slots[si].last_active_ms = now_ms
+                                }
+                                if !h2_out.is_empty() && !send_slot_raw_bytes(mut slots[si], mut tls_rt, si, h2_out.view_of()) {
+                                    close_after = true
+                                    break
+                                }
+                                match move ev_res {
+                                    .Ok(.Some(.Message { stream, message })) => {
+                                        tls_stats.h2_requests_total = tls_stats.h2_requests_total + 1u64
+                                        let parsed = h2_msg_to_req_fields(move message, slots[si].is_tls, otel_rt.enabled)
+                                        let st = serve_parsed_request(mut slots[si], mut tls_rt, si, stream, true, move parsed, mut rt, mut shm_pool, bk_store, kv_persist, r2_store, mut sql_store, d1_compat, deploy_cfg, mut trig_eng, mut log_ring, mut rt_hub, rl_cfg, tls_stats, mut otel_rt, now_ms)
+                                        if st == 1u8 { slots[si].last_active_ms = now_ms } else { close_after = true }
+                                    }
+                                    .Ok(.Some(.GoAway { .. })) => { close_after = true }
+                                    .Ok(.Some(_)) => {}
+                                    .Ok(.None) => break
+                                    .Err(_) => { close_after = true }
+                                }
+                            }
+                        } else if !wait_h2_preface {
+                            while !close_after {
+                                let st = try_serve_one(mut slots[si], mut tls_rt, si, h1_limits, mut scratch_headers, mut rt, mut shm_pool, bk_store, kv_persist, r2_store, mut sql_store, d1_compat, deploy_cfg, mut trig_eng, mut log_ring, mut rt_hub, rl_cfg, req_guard, tls_stats, mut otel_rt, now_ms)
+                                if st == 0u8 || st == 3u8 { break }
+                                else if st == 4u8 {
+                                    slots[si].last_active_ms = now_ms
+                                    if slots[si].mode == SLOT_MODE_WS && !slots[si].rx.is_empty() {
+                                        if !realtime_pump_ws(mut slots[si], mut tls_rt, si, mut rt_hub, mut sql_store, now_ms) {
+                                            close_after = true
+                                        }
+                                    }
+                                    break
+                                }
+                                else if st == 1u8 { slots[si].last_active_ms = now_ms }
+                                else { close_after = true }
+                            }
                         }
                     }
                 }
@@ -1585,7 +1730,7 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, hv.Sys, tls.awslc.Sys, tls.awslc.Live } {
+    provide { std.sys.Host, hv.Sys, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live } {
         let args = std.os.args()
         if args.len() > 0u64 {
             if args[0u64] == "init" { return run_cli_init(args) }

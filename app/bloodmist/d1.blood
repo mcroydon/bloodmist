@@ -37,7 +37,7 @@ priv fn d1_db_size_after(sql_store: rowstore.RowStore, db: str) -> u64 needs { s
 
 /// Idempotently seeds a ready-to-query `"demo"` SQLite database when `bloodmist --d1-compat` starts
 /// so the `blood-web` Edge Console D1 Demo buttons work immediately out of the box.
-priv fn seed_d1_demo_db(mut sql_store: rowstore.RowStore) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+priv fn seed_d1_demo_db(mut sql_store: rowstore.RowStore) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, crypto.Crypto } {
     let cr: Result<rowstore.DbInfo, rowstore.Error> = try { .Ok(sql_store.create_db("demo")?) } catch { e => .Err(e) }
     let _ = cr
     let m1: Result<bool, rowstore.Error> = try {
@@ -63,7 +63,7 @@ priv fn handle_embedded_d1(
     method: str,
     route: rowproto.D1Route,
     body: [u8],
-) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net, crypto.Crypto } {
     match route {
         .ListOrCreate { .. } => {
             if method == "GET" {

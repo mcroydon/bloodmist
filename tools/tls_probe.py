@@ -227,9 +227,26 @@ def main():
                 st_ts == 200
                 and jts.get("tls_enabled") is True
                 and jts.get("tls_version") == "1.3"
+                and jts.get("http2") is True
+                and jts.get("crypto_backend") == "blood-crypto-awslc"
                 and jts.get("tls_handshakes_completed", 0) >= 2
                 and jts.get("tls_handshakes_failed", 0) >= 2,
                 f"stats={jts}",
+            )
+
+            # HTTP/2 (ALPN `h2`) over AWS-LC TLS 1.3 via curl --http2
+            r_h2 = subprocess.run(
+                [
+                    "curl", "-sS", "-i", "--http2", "--cacert", ca_crt,
+                    "--resolve", f"localhost:{port}:127.0.0.1",
+                    f"https://localhost:{port}/v1/tls/stats",
+                ],
+                capture_output=True, text=True, timeout=5,
+            )
+            check(
+                "tls:http2_alpn_h2_over_tls13",
+                ("HTTP/2 200" in r_h2.stdout) and ('"http2":true' in r_h2.stdout) and ('"h2_connections_total":1' in r_h2.stdout),
+                f"rc={r_h2.returncode} h2={'HTTP/2 200' in r_h2.stdout}",
             )
         finally:
             ka.close()
@@ -264,6 +281,17 @@ def main():
             except Exception:
                 time.sleep(0.05)
         check("sec:plaintext_strips_spoofed_xfp_https", spoof_ok, f"origin={spoof_origin}")
+
+        # Verify cleartext HTTP/2 (`h2c` prior knowledge) on plaintext listener
+        r_h2c = subprocess.run(
+            ["curl", "-sS", "-i", "--http2-prior-knowledge", f"http://127.0.0.1:{plain_port}/health"],
+            capture_output=True, text=True, timeout=5,
+        )
+        check(
+            "h2c:cleartext_prior_knowledge_over_http",
+            ("HTTP/2 200" in r_h2c.stdout) and ('"ok":true' in r_h2c.stdout),
+            f"rc={r_h2c.returncode} h2c={'HTTP/2 200' in r_h2c.stdout}",
+        )
 
     finally:
         for p in (proc, plain_proc):

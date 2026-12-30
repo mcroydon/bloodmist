@@ -337,7 +337,7 @@ priv fn handle_shm_storage_rpc(
     r2_store: std.sync.Mutex<engine.B4Store>
     mut sql_store: rowstore.RowStore
     kv_persist: std.sync.Mutex<KvPersistState>
-) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, tls.Tls } {
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, tls.Tls, crypto.Crypto } {
     if req.is_empty() { return [0u8] }
     let op = req[0u64]
     let pos = 1u64
@@ -474,7 +474,7 @@ priv fn shm_pool_drain_replies(
     kv_persist: std.sync.Mutex<KvPersistState>
     mut log_ring: LogRing
     now_ms: u64
-) needs { hv.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, tls.Tls } {
+) needs { hv.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, tls.Tls, crypto.Crypto } {
     let n = pool.channels.len()
     for _ in 0u64..16u64 {
         let saw_rpc = false

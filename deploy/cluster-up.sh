@@ -438,7 +438,9 @@ if [ "$SMOKE_MODE" = "1" ]; then
     if [ "$HAS_REALTIME" = "1" ]; then
         step_check "Durable Object /do/counter/lobby/inc" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/do/counter/lobby/inc" -d '{"delta":1}' | grep -q '"count":1'
         step_check "Durable Object /v1/do/stats" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/v1/do/stats" | grep -q '"actors_active":1'
+        step_check "HTTP/2 h2c /v1/tls/stats (AWS-LC + H2)" curl -sf --max-time 5 --http2-prior-knowledge "http://127.0.0.1:${EDGE_PORT}/v1/tls/stats" | grep -q '"crypto_backend":"blood-crypto-awslc"'
     fi
+    step_check "HTTP/2 h2c edge /health (bloodbal H2)" curl -sS -i --max-time 5 --http2-prior-knowledge "http://127.0.0.1:${EDGE_PORT}/health" | grep -q 'HTTP/2 200'
     echo "[PASS] All distributed Bloodmist processes (3x bloodpact + 6x b4 4+2 RS + b4 gw + 2x bloodrow + bloodkey + petard + realtime DO + bloodbal) verified end-to-end!"
     exit 0
 fi

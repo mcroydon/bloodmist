@@ -4,7 +4,7 @@
 /// `bloodmist` binary root) directly inside `bloodmist`'s `std.sys.Poll` reactor:
 /// - Zeroizes raw PEM private key bytes immediately after constructing `tls.ServerIdentity`
 /// - Extracts leaf X.509 SAN DNS names for SNI selection
-/// - Negotiates ALPN `["http/1.1"]` over TLS 1.3
+/// - Negotiates ALPN `["h2", "http/1.1"]` over TLS 1.3
 /// - Bounds per-wake record decryption and handshake wire buffers against TLS flood DoS
 namespace bloodmist
 
@@ -31,6 +31,8 @@ priv struct TlsStats {
     enabled: bool
     handshakes_completed: u64
     handshakes_failed: u64
+    h2_connections_total: u64
+    h2_requests_total: u64
 }
 
 priv fn zeroize_vec_u8(mut v: Vec<u8>) {
@@ -90,7 +92,7 @@ priv fn load_tls_server(cert_path: str, key_path: str) -> tls.Server needs { std
     }
     let idents = Vec.new_linear<tls.ServerIdentity>()
     idents.push_linear(move ident)
-    let alpn: Vec<str> = ["http/1.1"]
+    let alpn: Vec<str> = ["h2", "http/1.1"]
     let suites: Vec<tls.CipherSuite> = []
     let cfg = tls.ServerConfig {
         identities: move idents,
@@ -184,7 +186,8 @@ priv fn tls_start_slot(mut rt: TlsRuntime, s: u64, mut wire_tx: std.bytes.Bytes)
 @derive(Copy, Eq)
 priv enum TlsHsStep {
     NeedMore
-    Established
+    EstablishedH1
+    EstablishedH2
     Failed
 }
 
@@ -196,7 +199,7 @@ priv fn tls_step_handshake(
 ) -> TlsHsStep needs { tls.Tls } {
     if s >= rt.slots.len() { return .Failed }
     if !(rt.slots[s] is .Handshaking { .. }) {
-        return if rt.slots[s] is .Active { .. } { .Established } else { .Failed }
+        return if rt.slots[s] is .Active { .. } { .EstablishedH1 } else { .Failed }
     }
     let taken = std.mem.replace(mut rt.slots[s], SlotTls.Plain)
     match move taken {
@@ -219,9 +222,10 @@ priv fn tls_step_handshake(
                     slot_tls_replace(mut rt.slots[s], SlotTls.Handshaking { conn: move conn }, mut wire_tx, false)
                     .NeedMore
                 }
-                .Ok(.ServerEstablished { .. }) => {
+                .Ok(.ServerEstablished { peer }) => {
+                    let is_h2 = peer.alpn == .Some("h2")
                     slot_tls_replace(mut rt.slots[s], SlotTls.Active { conn: move conn }, mut wire_tx, false)
-                    .Established
+                    if is_h2 { .EstablishedH2 } else { .EstablishedH1 }
                 }
                 _ => {
                     tls.Tls.close(move conn)

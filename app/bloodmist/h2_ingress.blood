@@ -1,0 +1,197 @@
+/// HTTP/2 (`h2` ALPN over AWS-LC TLS 1.3 and `h2c` prior-knowledge) direct ingress adapter for `bloodmist`.
+///
+/// Uses Blood's pure-Blood sans-I/O `http.H2Conn` (`H2Mode.Buffered`) so browsers, `curl --http2`,
+/// and `bloodwrk --http2` multiplex concurrent SSR, microVM Worker, KV, R2, SQL, D1, and Durable Object
+/// HTTP requests over a single TLS 1.3 or TCP connection.
+namespace bloodmist
+
+priv fn h2_has_full_preface(buf: [u8]) -> bool {
+    let pref = std.bytes.of_str(http.H2_PREFACE)
+    if buf.len() < pref.len() { return false }
+    std.bytes.eq(buf[0u64..pref.len()], pref)
+}
+
+priv fn h2_is_preface_prefix(buf: [u8]) -> bool {
+    let pref = std.bytes.of_str(http.H2_PREFACE)
+    if buf.is_empty() || buf.len() >= pref.len() { return false }
+    std.bytes.eq(buf, pref[0u64..buf.len()])
+}
+
+priv fn h2_ascii_lower(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out: Vec<u8> = Vec.with_capacity(b.len())
+    for i in 0u64..b.len() {
+        let c = b[i]
+        if c >= 65u8 && c <= 90u8 { out.push(c + 32u8) } else { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn send_slot_raw_bytes(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    data: [u8]
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
+    if data.is_empty() { return true }
+    let empty: [u8; 0] = []
+    if !slot.is_tls {
+        return send_vectored_bounded(slot.raw_fd, data, empty)
+    }
+    if !tls_seal_plain(mut tls_rt, idx, data, mut slot.wire_tx) { return false }
+    flush_wire_tx(mut slot)
+}
+
+priv fn h2_open_client_conn(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    max_body: u64
+) -> Option<http.H2Conn> needs { std.sys.Net, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let key = try { std.crypto.SipKey.random()? } catch {
+        std.os.Errno { .. } => std.crypto.SipKey.from_bytes([0u8; 16])
+    }
+    let cfg = http.H2Config {
+        mode: .Buffered,
+        max_streams: 128u32,
+        max_body,
+        max_send_body: 16_777_216u64,
+        max_buffered: max_body + 1_048_576u64,
+        max_send_buffered: 16_777_216u64,
+        initial_stream_window: http.H2_STREAM_WINDOW,
+        connection_window: http.H2_CONNECTION_WINDOW,
+    }
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    let c = http.H2Conn.open_with_key(.Server, cfg, key, mut out)
+    if !out.is_empty() && !send_slot_raw_bytes(mut slot, mut tls_rt, idx, out.view_of()) {
+        return .None
+    }
+    .Some(move c)
+}
+
+priv struct ParsedReqFields {
+    method: str
+    raw_target: str
+    host: str
+    headers_block: str
+    in_tp: str
+    in_ts: str
+    body: Vec<u8>
+}
+
+priv fn h2_msg_to_req_fields(move msg: http.H2Message, is_tls: bool, otel_enabled: bool) -> ParsedReqFields {
+    let method = ""
+    let raw_target = "/"
+    let authority = ""
+    let host = ""
+    let in_tp = ""
+    let in_ts = ""
+    let hbuf = std.bytes.Bytes.with_capacity(256u64)
+    for i in 0u64..msg.headers.len() {
+        let nb = msg.headers[i].name.view_of()
+        let vb = msg.headers[i].value.view_of()
+        if std.bytes.eq(nb, std.bytes.of_str(":method")) {
+            method = std.text.from_utf8_lossy(vb)
+        } else if std.bytes.eq(nb, std.bytes.of_str(":path")) {
+            raw_target = std.text.from_utf8_lossy(vb)
+        } else if std.bytes.eq(nb, std.bytes.of_str(":authority")) {
+            authority = std.text.from_utf8_lossy(vb)
+        } else if !nb.is_empty() && nb[0u64] != 58u8 {
+            if std.bytes.eq(nb, std.bytes.of_str("host")) {
+                host = std.text.from_utf8_lossy(vb)
+            }
+            if otel_enabled {
+                if std.bytes.eq(nb, std.bytes.of_str("traceparent")) {
+                    in_tp = std.text.from_utf8_lossy(vb)
+                } else if std.bytes.eq(nb, std.bytes.of_str("tracestate")) {
+                    in_ts = std.text.from_utf8_lossy(vb)
+                }
+            }
+            if !std.bytes.eq(nb, std.bytes.of_str("x-forwarded-proto")) {
+                hbuf.push_bytes(nb)
+                hbuf.push_str(": ")
+                hbuf.push_bytes(vb)
+                hbuf.push_byte('\n')
+            }
+        }
+    }
+    if host.is_empty() && !authority.is_empty() {
+        host = authority.clone()
+        hbuf.push_str("host: ")
+        hbuf.push_str(authority)
+        hbuf.push_byte('\n')
+    }
+    if is_tls {
+        hbuf.push_str("X-Forwarded-Proto: https\n")
+    } else {
+        hbuf.push_str("X-Forwarded-Proto: http\n")
+    }
+    ParsedReqFields {
+        method,
+        raw_target,
+        host,
+        headers_block: std.text.from_utf8_lossy(hbuf.view_of()),
+        in_tp,
+        in_ts,
+        body: msg.body,
+    }
+}
+
+priv fn send_h2_direct_resp(
+    mut slot: ClientSlot
+    mut tls_rt: TlsRuntime
+    idx: u64
+    stream_id: u32
+    resp: daemon.DirectResponse
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
+    let taken = std.mem.replace(mut slot.h2, .None)
+    let .Some(c) = move taken else { return false }
+    let code = "${resp.status_code}"
+    let fields: Vec<http.H2Field> = [
+        http.H2Field.new(std.bytes.of_str(":status"), std.bytes.of_str(code)),
+        http.H2Field.new(std.bytes.of_str("server"), std.bytes.of_str("bloodmist/${BLOODMIST_VERSION}")),
+        http.H2Field.new(std.bytes.of_str("via"), std.bytes.of_str("2.0 bloodmist")),
+    ]
+    if !resp.content_type.is_empty() {
+        fields.push(http.H2Field.new(std.bytes.of_str("content-type"), std.bytes.of_str(resp.content_type)))
+    }
+    if !resp.extra_headers.is_empty() {
+        let lines = resp.extra_headers.split("\r\n")
+        for li in 0u64..lines.len() {
+            let ln = lines[li].trim()
+            if ln.is_empty() { continue }
+            let lb = std.bytes.of_str(ln)
+            let col: Option<u64> = for k in 0u64..lb.len() {
+                if lb[k] == 58u8 { break .Some(k) }
+            } else {
+                .None
+            }
+            if col is .Some(ci) && ci > 0u64 {
+                let name_low = h2_ascii_lower(std.text.from_utf8_lossy(lb[0u64..ci]).trim())
+                let val = std.text.from_utf8_lossy(lb[(ci + 1u64)..lb.len()]).trim()
+                if name_low != "connection" && name_low != "transfer-encoding" && name_low != "keep-alive" && name_low != "content-length" {
+                    fields.push(http.H2Field.new(std.bytes.of_str(name_low), std.bytes.of_str(val)))
+                }
+            }
+        }
+    }
+    let body_out: Vec<u8> = if resp.is_head || resp.status_code == 204u32 || resp.status_code == 304u32 {
+        []
+    } else {
+        let copied = Vec.with_capacity<u8>(resp.body.len())
+        for bi in 0u64..resp.body.len() { copied.push(resp.body[bi]) }
+        copied
+    }
+    if resp.status_code != 204u32 && resp.status_code != 304u32 {
+        fields.push(http.H2Field.new(std.bytes.of_str("content-length"), std.bytes.of_str("${resp.content_length}")))
+    }
+    let msg = http.H2Message { headers: move fields, body: move body_out, trailers: [] }
+    let out = std.bytes.Bytes.with_capacity(256u64 + msg.body.len())
+    let ok = try {
+        c.respond(stream_id, move msg, mut out)?
+        true
+    } catch { http.H2Error { .. } => false }
+    slot.h2 = .Some(move c)
+    if !ok { return false }
+    send_slot_raw_bytes(mut slot, mut tls_rt, idx, out.view_of())
+}

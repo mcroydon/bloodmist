@@ -293,7 +293,7 @@ priv fn parse_do_route(req_path: str) -> Option<DoRoute> {
     .Some(DoRoute { cls: cls.clone(), id: id.clone(), act })
 }
 
-priv fn do_ensure_db(mut hub: RealtimeHub, mut sql_store: rowstore.RowStore) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+priv fn do_ensure_db(mut hub: RealtimeHub, mut sql_store: rowstore.RowStore) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, crypto.Crypto } {
     if hub.db_ready { return }
     let _ = try { let _ = sql_store.create_db(DO_DB_NAME)?; true } catch {
         rowstore.Error.DbAlreadyExists => true
@@ -322,7 +322,7 @@ priv fn do_find_or_load_actor(
     mut sql_store: rowstore.RowStore
     actor_key: str
     now_ms: u64
-) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, crypto.Crypto } {
     for i in 0u64..hub.actors.len() {
         if hub.actors[i].actor_key == actor_key { return i }
     }
@@ -360,7 +360,7 @@ priv fn do_persist_actor(
     actor_idx: u64
     ev_kind: str
     ev_payload: str
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, crypto.Crypto } {
     do_ensure_db(mut hub, mut sql_store)
     let a = hub.actors[actor_idx]
     let _ = try {
@@ -418,7 +418,7 @@ priv fn handle_do_http(
     method: str
     body: [u8]
     now_ms: u64
-) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net } {
+) -> daemon.DirectResponse needs { std.sys.Clock, std.sys.Fs, std.sys.Net, crypto.Crypto } {
     let actor_key = "${route.cls}/${route.id}"
     let act = route.act
     let idx = do_find_or_load_actor(mut hub, mut sql_store, actor_key, now_ms)
@@ -591,7 +591,7 @@ priv fn realtime_pump_ws(
     mut hub: RealtimeHub
     mut sql_store: rowstore.RowStore
     now_ms: u64
-) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net, tls.Tls } {
+) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net, tls.Tls, crypto.Crypto } {
     while !slot.rx.is_empty() {
         match ws_try_decode_frame(slot.rx.view_of()) {
             .NeedMore => return true

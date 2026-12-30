@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate a private ECDSA P-256 CA and PKCS#8 leaf certificates for Bloodmist Peer mTLS 1.3.
+# Generate a private Ed25519 CA and PKCS#8 leaf certificates for Bloodmist Peer mTLS 1.3 (AWS-LC Ed25519).
 # Usage: ./deploy/gen-mtls-certs.sh [OUT_DIR] [EXTRA_SAN_DNS]
 set -euo pipefail
 
@@ -28,31 +28,28 @@ EOF
 
 cat > "$OUT_DIR/leaf.ext" <<EOF
 basicConstraints=CA:FALSE
-keyUsage=digitalSignature,keyEncipherment
+keyUsage=digitalSignature
 extendedKeyUsage=serverAuth,clientAuth
 subjectKeyIdentifier=hash
 authorityKeyIdentifier=keyid,issuer
 subjectAltName=${SAN}
 EOF
 
-openssl ecparam -name prime256v1 -genkey -noout -out "$OUT_DIR/ca_raw.key"
-openssl pkcs8 -topk8 -nocrypt -in "$OUT_DIR/ca_raw.key" -out "$OUT_DIR/ca.key"
-openssl req -x509 -new -sha256 -key "$OUT_DIR/ca.key" -days 30 -config "$OUT_DIR/ca.cnf" -out "$OUT_DIR/ca.crt"
-rm -f "$OUT_DIR/ca_raw.key"
+openssl genpkey -algorithm ED25519 -out "$OUT_DIR/ca.key"
+openssl req -x509 -new -key "$OUT_DIR/ca.key" -days 30 -config "$OUT_DIR/ca.cnf" -out "$OUT_DIR/ca.crt"
 chmod 600 "$OUT_DIR/ca.key"
 
 issue_leaf() {
     local name="$1"
-    openssl ecparam -name prime256v1 -genkey -noout -out "$OUT_DIR/${name}_raw.key"
-    openssl pkcs8 -topk8 -nocrypt -in "$OUT_DIR/${name}_raw.key" -out "$OUT_DIR/${name}.key"
-    openssl req -new -sha256 -key "$OUT_DIR/${name}.key" -subj "/CN=${name}" -out "$OUT_DIR/${name}.csr"
-    openssl x509 -req -sha256 -days 30 -in "$OUT_DIR/${name}.csr" \
+    openssl genpkey -algorithm ED25519 -out "$OUT_DIR/${name}.key"
+    openssl req -new -key "$OUT_DIR/${name}.key" -subj "/CN=${name}" -out "$OUT_DIR/${name}.csr"
+    openssl x509 -req -days 30 -in "$OUT_DIR/${name}.csr" \
         -CA "$OUT_DIR/ca.crt" -CAkey "$OUT_DIR/ca.key" -CAcreateserial \
         -extfile "$OUT_DIR/leaf.ext" -out "$OUT_DIR/${name}.crt" 2>/dev/null
-    rm -f "$OUT_DIR/${name}_raw.key" "$OUT_DIR/${name}.csr"
+    rm -f "$OUT_DIR/${name}.csr"
     chmod 600 "$OUT_DIR/${name}.key"
 }
 
 issue_leaf "node"
 issue_leaf "edge"
-echo "Generated Peer mTLS 1.3 CA & leaf certs in ${OUT_DIR} (SAN=${SAN})"
+echo "Generated Ed25519 Peer mTLS 1.3 CA & leaf certs in ${OUT_DIR} (SAN=${SAN})"
