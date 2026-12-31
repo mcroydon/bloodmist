@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Download & SHA256-verify prebuilt GitHub Release binaries for all 6 Bloodmist distributed tiers:
-#   bloodbal, bloodkey, petard, bloodpact, b4, bloodrow
+# Download & SHA256-verify prebuilt GitHub Release binaries for all 7 Bloodmist distributed tiers:
+#   bloodbal, bloodkey, petard, bloodpact, b4, bloodrow, bloodhound
 #
-# Eliminates the need to install the Blood compiler or compile 6 sibling repos on a VPS or CI runner.
+# Eliminates the need to install the Blood compiler or compile 7 sibling repos on a VPS or CI runner.
 #
 # Usage:
 #   ./deploy/download-releases.sh [--with-bloodmist] [OUT_DIR]
@@ -35,7 +35,8 @@ PETARD_TAG="${PETARD_TAG:-v0.3.12}"
 BLOODPACT_TAG="${BLOODPACT_TAG:-v0.3.5}"
 B4_TAG="${B4_TAG:-v0.3.6}"
 BLOODROW_TAG="${BLOODROW_TAG:-v0.3.7}"
-BLOODMIST_TAG="${BLOODMIST_TAG:-v0.5.17}"
+BLOODHOUND_TAG="${BLOODHOUND_TAG:-v0.1.3}"
+BLOODMIST_TAG="${BLOODMIST_TAG:-v0.5.18}"
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -118,7 +119,8 @@ fetch_raw_bin bloodkey  "$BLOODKEY_TAG"  bloodkey
 fetch_raw_bin petard    "$PETARD_TAG"    petard
 fetch_tar_bin bloodpact "$BLOODPACT_TAG" bloodpact
 fetch_tar_bin b4        "$B4_TAG"        b4
-fetch_tar_bin bloodrow  "$BLOODROW_TAG"  bloodrow
+fetch_tar_bin bloodrow   "$BLOODROW_TAG"   bloodrow
+fetch_tar_bin bloodhound "$BLOODHOUND_TAG" bloodhound
 
 if [ "$WITH_BLOODMIST" = "1" ]; then
     echo "==> Downloading & SHA256-verifying prebuilt bloodmist (${BLOODMIST_TAG}) + web/WASM bundle (zero compiler needed on VPS)..."
@@ -156,4 +158,4 @@ EOF
     fi
 fi
 
-echo "==> All 6 Bloodmist cluster binaries ready in ${OUT_DIR}."
+echo "==> All 7 Bloodmist cluster binaries ready in ${OUT_DIR}."

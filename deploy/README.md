@@ -4,13 +4,14 @@ Run the full **multi-node Peer mTLS 1.3 distributed cluster** locally or deploy 
 
 ## Topology (`deploy/cluster-up.sh`)
 
-- **1× `bloodbal`** (`:8080` edge / `:8090` admin): path-routed HTTP/1.1 + multiplexed HTTP/2 (`h2` ALPN & `h2c`) reverse proxy (`/` → `petard`, `/r2/*` → `b4`, `/sql/*` + `/client/v4/*` → `bloodrow`, `/consensus/*` → `bloodpact`, `/metrics` + `/do/*` + `/ws/*` + `/v1/*` → Durable Objects/realtime sidecar) with `256 KiB` body cap, `trusted_proxies` (`X-Forwarded-Proto: https` preservation behind `cloudflared`), and `--demo-mode` rate limiting + destructive-route blocking
+- **1× `bloodbal`** (`:8080` edge / `:8090` admin): path-routed HTTP/1.1 + multiplexed HTTP/2 (`h2` ALPN & `h2c`) reverse proxy (`/` → `petard`, `/r2/*` → `b4`, `/sql/*` + `/client/v4/*` → `bloodrow`, `/consensus/*` → `bloodpact`, `/metrics` + `/do/*` + `/ws/*` + `/v1/*` → Durable Objects/realtime sidecar, `/observability/*` → `bloodhound`) with `256 KiB` body cap, `trusted_proxies` (`X-Forwarded-Proto: https` preservation behind `cloudflared`), and `--demo-mode` rate limiting + destructive-route blocking
 - **1× `petard`** (`--workers 4` on Linux / `2` on macOS): hardware-isolated HVF/KVM microVMs with `--kv-backend`, `--r2-backend`, `--sql-backend`, and zero-capability `lua_playground`
 - **1× `bloodkey`**: Valkey-compatible KV & Streams store
 - **3× `bloodpact`**: Multi-VSR + PAR consensus quorum over **AWS-LC Ed25519 Peer mTLS 1.3**
 - **6× `b4 node` + 1× `b4 server`**: 4+2 Cauchy Reed-Solomon erasure-coded S3/R2 object store over **AWS-LC Ed25519 Peer mTLS 1.3** (`--meta-sqlite`, AWS-LC SigV4, HTTP/2)
 - **2× `bloodrow`**: HRW-sharded serverless SQLite 3 with `bloodpact` CAS fencing, `b4` PITR snapshots, WAL-frame replication, HTTP/2, and `--d1-compat` (in `--demo-mode`, `br1` runs `--readonly` as the public SQL/D1 replica while `br0` stays internal for microVM writes)
 - **1× `bloodmist` realtime sidecar**: Durable Objects (`/do/*`), RFC 6455 WebSockets (`/ws/*`), and SSE streams
+- **1× `bloodhound` observability plane**: live OTLP/HTTP trace ingest from all cluster daemons, Prometheus `/metrics` scraping, synthetic health monitors, HDR P50/P95/P99 latency, `b4` cold snapshots, and embedded dashboard mounted at `/observability` (read-only at the edge in `--demo-mode`)
 
 ## 1. Local Multi-Node Launch & End-to-End Smoke Test
 
@@ -27,7 +28,7 @@ Run the full **multi-node Peer mTLS 1.3 distributed cluster** locally or deploy 
 
 ## 2. Hardened Public Demo on a $5–$15/mo KVM Host (Recommended: 3 Nested Isolation Layers)
 
-> **Important (`/dev/kvm` requirement):** Petard requires real or nested hardware virtualization (`/dev/kvm` on Linux x86_64/ARM64 or Apple Silicon HVF). Even the full 14-process cluster idles at only **~150–300 MB RAM**, so a **2 vCPU / 2–4 GB RAM** host is plenty!
+> **Important (`/dev/kvm` requirement):** Petard requires real or nested hardware virtualization (`/dev/kvm` on Linux x86_64/ARM64 or Apple Silicon HVF). Even the full 15-process cluster idles at only **~160–320 MB RAM**, so a **2 vCPU / 2–4 GB RAM** host is plenty!
 > - **Confirmed NO (`/dev/kvm` stripped by hypervisor):** Hetzner Cloud (`CX`/`CPX`/`CAX`), AWS Lightsail, Akamai/Linode, Fly.io, Contabo standard VPS, Netcup VPS, RackNerd budget VPS, OCI Always Free ARM (`A1.Flex`), GCP `E2`/shared-core, and Azure `B-series`.
 > - **Officially documented nested `/dev/kvm` (major clouds):**
 >   - **OVHcloud Public Cloud (`d2-2` / `d2-4`)** — ~$6–$7/mo (1 vCore / 2 GB) or ~$11–$15/mo (2 vCores / 4 GB); default `vmx`/`svm` passthrough (background live migrations can reboot nested guests; `systemd` auto-restarts cleanly).

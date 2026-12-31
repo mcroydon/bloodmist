@@ -2,8 +2,8 @@
 /// and `edge_router` (live dynamic SSR Worker inside Petard HVF/KVM) so they never drift.
 namespace console_island
 
-pub const STACK_VERSION: str = "0.5.17"
-pub const SITE_DESC: str = "Cloudflare-in-a-box in 100% pure Blood: HTTP/2, AWS-LC TLS 1.3 & Ed25519 Peer mTLS, HVF/KVM microVMs, Valkey KV, 4+2 RS R2/S3, serverless SQLite/D1, VSR consensus, and Durable Objects."
+pub const STACK_VERSION: str = "0.5.18"
+pub const SITE_DESC: str = "Cloudflare-in-a-box in 100% pure Blood: HTTP/2, AWS-LC TLS 1.3 & Ed25519 Peer mTLS, HVF/KVM microVMs, Valkey KV, 4+2 RS R2/S3, serverless SQLite/D1, VSR consensus, Durable Objects, and bloodhound observability."
 
 pub fn draw_brand_mark(mut v: web.View<web.NoMsg>) {
     v.svg("0 0 32 32") { v =>
@@ -31,6 +31,7 @@ pub fn draw_header(with_theme: bool, mut v: web.View<web.NoMsg>) {
         v.nav { v =>
             v.class("nav")
             v.a("/") { v => v.text("Console") }
+            v.a("/observability") { v => v.text("Observability") }
             v.a("/about/") { v => v.text("Architecture (0 B JS)") }
             v.a("/edge/ping") { v => v.text("/edge/ping") }
             v.a("/v1/apps") { v => v.text("/v1/apps") }
@@ -58,6 +59,7 @@ pub fn draw_footer(mut v: web.View<web.NoMsg>) {
             v.a("https://github.com/mcroydon/b4") { v => v.text("b4") }
             v.a("https://github.com/mcroydon/bloodrow") { v => v.text("bloodrow") }
             v.a("https://github.com/mcroydon/bloodpact") { v => v.text("bloodpact") }
+            v.a("https://github.com/mcroydon/bloodhound") { v => v.text("bloodhound") }
             v.a("https://github.com/anomalyco/blood-web") { v => v.text("blood-web") }
         }
     }
@@ -105,7 +107,7 @@ pub fn draw_home_body(origin: str, island_src: str, live_ssr: bool, mut v: web.V
             v.span { v => v.class("eyebrow"); v.text(eyebrow) }
             v.h1 { v => v.text("Aerosolized edge compute in 100% Blood.") }
             v.p { v =>
-                v.text("Cloudflare-in-a-box in 100% pure Blood with statically-linked AWS-LC TLS 1.3 & Ed25519 Peer mTLS and end-to-end HTTP/2: bloodbal (multiplexed H2 edge proxy), petard (sub-ms HVF/KVM microVMs with WASI Preview 1 & dirty-page snapshots), bloodkey (Valkey KV & Streams), b4 (4+2 RS R2/S3), bloodrow (serverless SQLite 3 + D1 compat), bloodpact (VSR+PAR consensus), Durable Objects/WS/SSE, and blood-web (SSR + zero-import WASM islands).")
+                v.text("Cloudflare-in-a-box in 100% pure Blood with statically-linked AWS-LC TLS 1.3 & Ed25519 Peer mTLS and end-to-end HTTP/2: bloodbal (multiplexed H2 edge proxy), petard (sub-ms HVF/KVM microVMs with WASI Preview 1 & dirty-page snapshots), bloodkey (Valkey KV & Streams), b4 (4+2 RS R2/S3), bloodrow (serverless SQLite 3 + D1 compat), bloodpact (VSR+PAR consensus), bloodhound (OTLP APM + HDR latency + b4 cold archives), Durable Objects/WS/SSE, and blood-web (SSR + zero-import WASM islands).")
             }
         }
 
@@ -128,6 +130,7 @@ pub fn draw_home_body(origin: str, island_src: str, live_ssr: bool, mut v: web.V
             draw_layer_card("OBJECT · 4+2 RS", "b4", "S3/R2-compatible object store with AWS-LC SigV4, HTTP/2, 4 MiB Cauchy Reed-Solomon striping, continuous bit-rot scrubbing, and Ed25519 Peer mTLS 1.3.", mut v)
             draw_layer_card("SQL · D1 COMPAT", "bloodrow", "Pure-Blood serverless SQLite 3 engine with HTTP/2, WAL-frame replication, per-tenant disk/timeout quotas, Ed25519 Peer mTLS, and Cloudflare D1 v4 REST.", mut v)
             draw_layer_card("CONSENSUS · VSR", "bloodpact", "Multi-VSR + PAR consensus & SWIM+Lifeguard membership providing Jepsen-verified linearizable KV/CAS coordination over AWS-LC Ed25519 Peer mTLS 1.3.", mut v)
+            draw_layer_card("OBSERVABILITY · OTLP", "bloodhound", "Single-binary Datadog-style APM, metrics, logs, synthetics, and alerting ingesting live cluster OTLP traces into bsqlite with HDR P50/P95/P99 and b4 cold snapshots.", mut v)
             draw_layer_card("WEB · WASM", "blood-web", "Live SSR HTML + zero-JS Tier 0 pages + zero-import wasm32 interactive islands and edge routing with zero user-written JavaScript.", mut v)
         }
 
@@ -142,6 +145,7 @@ pub fn draw_home_body(origin: str, island_src: str, live_ssr: bool, mut v: web.V
             draw_curl_row("Cloudflare D1 v4 SQL Query", "curl -X POST -H 'Content-Type: application/json' -d '{\"sql\":\"SELECT * FROM edge_items\",\"params\":[]}' ${origin}/client/v4/accounts/local/d1/database/demo/query", mut v)
             draw_curl_row("Durable Object + Live SSE", "curl -N ${origin}/do/counter/lobby/events", mut v)
             draw_curl_row("HTTP/2 + AWS-LC & Prometheus", "curl ${origin}/v1/tls/stats && curl ${origin}/metrics", mut v)
+            draw_curl_row("Live Bloodhound Observability", "curl ${origin}/observability/api/overview", mut v)
         }
 
         draw_footer(mut v)
@@ -157,10 +161,10 @@ pub fn draw_about_body(mut v: web.View<web.NoMsg>) {
             v.span { v => v.class("eyebrow"); v.text("TIER 0 STATIC PAGE · 0 B JS · 0 B WASM") }
             v.h1 { v => v.text("How Bloodmist Works") }
             v.p { v => v.text("This page ships zero bytes of JavaScript and zero bytes of WebAssembly — yet it is served directly by a zero-import blood-web Worker running inside a hardware-isolated Petard microVM behind bloodbal.") }
-            v.h2 { v => v.text("Request Flow (Single-Binary Direct or 14-Process Ed25519 Peer mTLS Cluster)") }
+            v.h2 { v => v.text("Request Flow (Single-Binary Direct or 15-Process Ed25519 Peer mTLS Cluster)") }
             v.pre { v =>
                 v.class("console__output")
-                v.code { v => v.text("Browser / curl (HTTP/2 h2/h2c or HTTP/1.1 over statically-linked AWS-LC TLS 1.3)\n  -> bloodbal v0.4.5 (multiplexed H2 edge proxy, O(1) rate limiting, OTEL)\n  -> petard v0.3.12 (Apple Silicon HVF / Linux KVM microVM pool, 9 us dirty-page restore)\n       ├── /               -> edge_router.wasm  (live blood-web SSR + hashed dist/)\n       ├── /api/counter    -> api_counter.wasm  (Blood-to-Wasm + bloodkey KV)\n       ├── /go/*           -> shortener.wasm    (Blood-to-Wasm 201/302 + bloodkey KV)\n       ├── /api/lua        -> hello.lua         (Lua microVM + KV/R2/SQL hypercalls)\n       ├── /api/playground -> lua_guest.bin     (0-cap sandboxed Lua microVM, 50ms cap)\n       └── /api/sha256     -> sha256.bin        (Bare-metal native C microVM)\n  -> State & Consensus (AWS-LC Ed25519 Peer mTLS 1.3 + HTTP/2)\n       ├── bloodkey v0.9.4  (Valkey KV & Streams + BKDB persistence)\n       ├── b4 v0.3.6        (6-node 4+2 Cauchy RS S3/R2 + BLAKE3 scrubber)\n       ├── bloodrow v0.3.7  (Serverless SQLite 3 + D1 v4 + WAL-frame replication)\n       ├── bloodpact v0.3.5 (3-node VSR+PAR linearizable consensus quorum)\n       └── bloodmist v0.5.17 (Durable Objects + RFC 6455 WebSockets + SSE)") }
+                v.code { v => v.text("Browser / curl (HTTP/2 h2/h2c or HTTP/1.1 over statically-linked AWS-LC TLS 1.3)\n  -> bloodbal v0.4.5 (multiplexed H2 edge proxy, O(1) rate limiting, OTEL)\n  -> petard v0.3.12 (Apple Silicon HVF / Linux KVM microVM pool, 9 us dirty-page restore)\n       ├── /               -> edge_router.wasm  (live blood-web SSR + hashed dist/)\n       ├── /api/counter    -> api_counter.wasm  (Blood-to-Wasm + bloodkey KV)\n       ├── /go/*           -> shortener.wasm    (Blood-to-Wasm 201/302 + bloodkey KV)\n       ├── /api/lua        -> hello.lua         (Lua microVM + KV/R2/SQL hypercalls)\n       ├── /api/playground -> lua_guest.bin     (0-cap sandboxed Lua microVM, 50ms cap)\n       └── /api/sha256     -> sha256.bin        (Bare-metal native C microVM)\n  -> State, Consensus & Observability (AWS-LC Ed25519 Peer mTLS 1.3 + HTTP/2 + OTLP)\n       ├── bloodkey v0.9.4   (Valkey KV & Streams + BKDB persistence)\n       ├── b4 v0.3.6         (6-node 4+2 Cauchy RS S3/R2 + BLAKE3 scrubber)\n       ├── bloodrow v0.3.7   (Serverless SQLite 3 + D1 v4 + WAL-frame replication)\n       ├── bloodpact v0.3.5  (3-node VSR+PAR linearizable consensus quorum)\n       ├── bloodmist v0.5.18 (Durable Objects + RFC 6455 WebSockets + SSE)\n       └── bloodhound v0.1.3 (Live OTLP traces, /metrics scrapes, HDR P99 & /observability UI)") }
             }
             v.p { v => v.a("/") { v => v.text("<- Back to Live Edge Console") } }
         }

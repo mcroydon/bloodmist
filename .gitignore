@@ -2,3 +2,4 @@ target/
 *.sock
 .DS_Store
 __pycache__/
+.bloodmist_sql/

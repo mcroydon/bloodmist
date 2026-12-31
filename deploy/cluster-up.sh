@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Launch the full multi-node Peer mTLS 1.3 distributed Bloodmist cluster:
+# Launch the full multi-node Peer mTLS 1.3 distributed Bloodmist cluster (15 processes):
 #   - 3x bloodpact VSR+PAR consensus quorum (Peer mTLS 1.3)
 #   - 6x b4 storage daemons (4+2 Cauchy Reed-Solomon, Peer mTLS 1.3) + 1x b4 S3/R2 gateway
 #   - 2x bloodrow serverless SQLite 3 nodes (HRW write forwarding, bloodpact CAS, b4 PITR, --d1-compat)
 #   - 1x bloodkey Valkey KV store
 #   - 1x petard multi-worker HVF/KVM daemon (--kv-backend, --r2-backend, --sql-backend)
-#   - 1x bloodbal front-door reverse proxy routing /, /r2/*, /sql/*, and /client/v4/*
+#   - 1x bloodmist realtime sidecar (Durable Objects, RFC 6455 WebSockets, SSE)
+#   - 1x bloodhound observability plane (OTLP traces, Prometheus scrapes, HDR P50/P95/P99, b4 snapshots, /observability UI)
+#   - 1x bloodbal front-door reverse proxy routing /, /r2/*, /sql/*, /client/v4/*, /consensus/*, /do/*, and /observability/*
 #
 # Usage:
 #   ./deploy/cluster-up.sh [--download-releases | --bin-dir DIR] [--demo-mode] [--smoke]
@@ -42,6 +44,7 @@ if [ "$DOWNLOAD_RELEASES" = "1" ]; then
     B4_BIN="${B4_BIN:-$CLUSTER_BIN_DIR/b4}"
     BLOODROW_BIN="${BLOODROW_BIN:-$CLUSTER_BIN_DIR/bloodrow}"
     BLOODPACT_BIN="${BLOODPACT_BIN:-$CLUSTER_BIN_DIR/bloodpact}"
+    BLOODHOUND_BIN="${BLOODHOUND_BIN:-$CLUSTER_BIN_DIR/bloodhound}"
 elif [ -n "$BIN_DIR" ]; then
     BLOODKEY_BIN="${BLOODKEY_BIN:-$BIN_DIR/bloodkey}"
     PETARD_BIN="${PETARD_BIN:-$BIN_DIR/petard}"
@@ -49,6 +52,7 @@ elif [ -n "$BIN_DIR" ]; then
     B4_BIN="${B4_BIN:-$BIN_DIR/b4}"
     BLOODROW_BIN="${BLOODROW_BIN:-$BIN_DIR/bloodrow}"
     BLOODPACT_BIN="${BLOODPACT_BIN:-$BIN_DIR/bloodpact}"
+    BLOODHOUND_BIN="${BLOODHOUND_BIN:-$BIN_DIR/bloodhound}"
 else
     BLOODKEY_BIN="${BLOODKEY_BIN:-$ROOT/../bloodkey/target/bloodkey}"
     PETARD_BIN="${PETARD_BIN:-$ROOT/../petard/target/petard}"
@@ -56,6 +60,7 @@ else
     B4_BIN="${B4_BIN:-$ROOT/../b4/target/b4}"
     BLOODROW_BIN="${BLOODROW_BIN:-$ROOT/../bloodrow/target/bloodrow}"
     BLOODPACT_BIN="${BLOODPACT_BIN:-$ROOT/../bloodpact/target/bloodpact}"
+    BLOODHOUND_BIN="${BLOODHOUND_BIN:-$ROOT/../bloodhound/target/bloodhound}"
 fi
 
 for bin in "$BLOODKEY_BIN" "$PETARD_BIN" "$BLOODBAL_BIN" "$B4_BIN" "$BLOODROW_BIN" "$BLOODPACT_BIN"; do
@@ -64,6 +69,14 @@ for bin in "$BLOODKEY_BIN" "$PETARD_BIN" "$BLOODBAL_BIN" "$B4_BIN" "$BLOODROW_BI
         exit 1
     fi
 done
+
+HAS_BLOODHOUND=0
+if [ -x "$BLOODHOUND_BIN" ]; then
+    HAS_BLOODHOUND=1
+elif [ "$DOWNLOAD_RELEASES" = "1" ]; then
+    echo "error: missing executable $BLOODHOUND_BIN after --download-releases" >&2
+    exit 1
+fi
 
 if [ ! -f target/edge_router.wasm ] || [ ! -d target/dist ]; then
     echo "==> Building Bloodmist artifacts first..."
@@ -82,6 +95,11 @@ B4_GW_PORT="${B4_GW_PORT:-$((BASE_PORT + 200))}"
 B4_NODE_BASE="${B4_NODE_BASE:-$((BASE_PORT + 210))}"
 BR_PORT_0="${BR_PORT_0:-$((BASE_PORT + 300))}"
 BR_PORT_1="${BR_PORT_1:-$((BASE_PORT + 301))}"
+BH_PORT="${BH_PORT:-$((BASE_PORT + 400))}"
+OTLP_URL=""
+if [ "$HAS_BLOODHOUND" = "1" ]; then
+    OTLP_URL="http://127.0.0.1:${BH_PORT}/v1/traces"
+fi
 DEFAULT_WORKERS=4
 if [ "$(uname -s)" = "Darwin" ]; then DEFAULT_WORKERS=2; fi
 PETARD_WORKERS="${PETARD_WORKERS:-$DEFAULT_WORKERS}"
@@ -109,16 +127,17 @@ cleanup() {
 }
 trap cleanup INT TERM EXIT
 
-echo "==> 1/6 Bootstrapping Peer mTLS 1.3 certificates..."
+echo "==> 1/7 Bootstrapping Peer mTLS 1.3 certificates..."
 bash "$ROOT/deploy/gen-mtls-certs.sh" "$CERT_DIR"
 
 BP_PEERS="0=127.0.0.1:${BP_PEER_BASE},1=127.0.0.1:$((BP_PEER_BASE + 1)),2=127.0.0.1:$((BP_PEER_BASE + 2))"
 BP_HTTPS="0=127.0.0.1:${BP_HTTP_BASE},1=127.0.0.1:$((BP_HTTP_BASE + 1)),2=127.0.0.1:$((BP_HTTP_BASE + 2))"
 BP_ENDPOINTS="127.0.0.1:${BP_HTTP_BASE},127.0.0.1:$((BP_HTTP_BASE + 1)),127.0.0.1:$((BP_HTTP_BASE + 2))"
 
-echo "==> 2/6 Starting 3-node bloodpact VSR+PAR quorum (Peer mTLS 1.3)..."
+echo "==> 2/7 Starting 3-node bloodpact VSR+PAR quorum (Peer mTLS 1.3)..."
 for i in 0 1 2; do
     mkdir -p "$DATA_DIR/bp${i}"
+    OTEL_EXPORTER_OTLP_ENDPOINT="$OTLP_URL" OTEL_SERVICE_NAME="bloodpact-${i}" \
     "$BLOODPACT_BIN" node \
         --id "$i" \
         --http "127.0.0.1:$((BP_HTTP_BASE + i))" \
@@ -135,7 +154,7 @@ for i in 0 1 2; do
     sleep 0.25
 done
 
-echo "==> 3/6 Starting 6x b4 4+2 RS storage daemons (Peer mTLS 1.3) + b4 S3/R2 gateway..."
+echo "==> 3/7 Starting 6x b4 4+2 RS storage daemons (Peer mTLS 1.3) + b4 S3/R2 gateway..."
 B4_NODE_LIST=""
 for i in 0 1 2 3 4 5; do
     p=$((B4_NODE_BASE + i))
@@ -154,6 +173,7 @@ done
 sleep 0.4
 
 mkdir -p "$DATA_DIR/b4gw"
+OTEL_EXPORTER_OTLP_ENDPOINT="$OTLP_URL" OTEL_SERVICE_NAME="b4-gw" \
 "$B4_BIN" server \
     --listen "127.0.0.1:${B4_GW_PORT}" \
     --data "$DATA_DIR/b4gw" \
@@ -170,7 +190,7 @@ PIDS+=($!)
 
 BR_MAX_DB_BYTES="${BR_MAX_DB_BYTES:-$([ "$DEMO_MODE" = "1" ] && echo 16777216 || echo 67108864)}"
 BR_TIMEOUT_MS="${BR_TIMEOUT_MS:-$([ "$DEMO_MODE" = "1" ] && echo 2000 || echo 5000)}"
-echo "==> 4/6 Starting 2x bloodrow serverless SQLite 3 nodes (HRW + bloodpact CAS + b4 PITR + D1 compat)..."
+echo "==> 4/7 Starting 2x bloodrow serverless SQLite 3 nodes (HRW + bloodpact CAS + b4 PITR + D1 compat)..."
 BR_NODES="127.0.0.1:${BR_PORT_0},127.0.0.1:${BR_PORT_1}"
 for idx in 0 1; do
     bp=$((BR_PORT_0 + idx))
@@ -183,6 +203,7 @@ for idx in 0 1; do
     else
         BR_EXTRA_ARGS=(--nodes "$BR_NODES")
     fi
+    OTEL_EXPORTER_OTLP_ENDPOINT="$OTLP_URL" OTEL_SERVICE_NAME="bloodrow-br${idx}" \
     "$BLOODROW_BIN" server \
         --listen "127.0.0.1:${bp}" \
         --data "$DATA_DIR/br${idx}" \
@@ -197,7 +218,8 @@ for idx in 0 1; do
     PIDS+=($!)
 done
 
-echo "==> 5/6 Starting bloodkey KV (${KV_PORT}), petard ${PETARD_WORKERS}-worker microVM pool & Durable Objects realtime sidecar (${RT_PORT})..."
+echo "==> 5/7 Starting bloodkey KV (${KV_PORT}), petard ${PETARD_WORKERS}-worker microVM pool & Durable Objects realtime sidecar (${RT_PORT})..."
+OTEL_EXPORTER_OTLP_ENDPOINT="$OTLP_URL" OTEL_SERVICE_NAME="bloodkey" \
 "$BLOODKEY_BIN" --port "$KV_PORT" > "$DATA_DIR/logs/bloodkey.log" 2>&1 &
 PIDS+=($!)
 sleep 0.3
@@ -215,6 +237,7 @@ BLOODMIST_BIN="${BLOODMIST_BIN:-$ROOT/target/bloodmist}"
 HAS_REALTIME=0
 if [ -x "$BLOODMIST_BIN" ]; then
     mkdir -p "$DATA_DIR/rt_r2" "$DATA_DIR/rt_sql"
+    OTEL_EXPORTER_OTLP_ENDPOINT="$OTLP_URL" OTEL_SERVICE_NAME="bloodmist-realtime" \
     "$BLOODMIST_BIN" \
         --config "$ROOT/config/workers.toml" \
         --bind 127.0.0.1 \
@@ -233,7 +256,7 @@ for _ in $(seq 1 100); do
     sleep 0.05
 done
 
-echo "==> 6/6 Starting bloodbal front-door reverse proxy (${EDGE_BIND}:${EDGE_PORT}, demo_mode=${DEMO_MODE})..."
+echo "==> 6/7 Starting bloodbal front-door reverse proxy (${EDGE_BIND}:${EDGE_PORT}, demo_mode=${DEMO_MODE})..."
 if [ "$DEMO_MODE" = "1" ]; then
     BLOODROW_POOL_BACKENDS="[\"127.0.0.1:${BR_PORT_1}\"]"
 else
@@ -279,6 +302,16 @@ backends = ["127.0.0.1:${RT_PORT}"]
 EOF
 fi
 
+if [ "$HAS_BLOODHOUND" = "1" ]; then
+    cat >> "$DATA_DIR/bloodbal.toml" <<EOF
+
+[[pools]]
+name = "bloodhound"
+balance = "round_robin"
+backends = ["127.0.0.1:${BH_PORT}"]
+EOF
+fi
+
 if [ "$DEMO_MODE" = "1" ]; then
     # Public demo route hardening:
     # - Expose read/scrub/health telemetry while blocking destructive admin/storage mutation paths
@@ -307,6 +340,12 @@ strip_prefix = false
 [[routes]]
 host = ""
 path_prefix = "/r2/bloodrow-snapshots"
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/r2/bloodhound-snapshots"
 pool = "petard"
 strip_prefix = false
 
@@ -434,6 +473,39 @@ strip_prefix = false
 EOF
 fi
 
+if [ "$HAS_BLOODHOUND" = "1" ]; then
+    if [ "$DEMO_MODE" = "1" ]; then
+        cat >> "$DATA_DIR/bloodbal.toml" <<EOF
+
+[[routes]]
+host = ""
+path_prefix = "/observability/v1"
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/observability/api/snapshot"
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
+path_prefix = "/observability/api/federation"
+pool = "petard"
+strip_prefix = false
+EOF
+    fi
+    cat >> "$DATA_DIR/bloodbal.toml" <<EOF
+
+[[routes]]
+host = ""
+path_prefix = "/observability"
+pool = "bloodhound"
+strip_prefix = false
+EOF
+fi
+
 cat >> "$DATA_DIR/bloodbal.toml" <<EOF
 
 [[routes]]
@@ -447,6 +519,7 @@ BB_EXTRA_ARGS=()
 if [ "$DEMO_MODE" = "1" ]; then
     BB_EXTRA_ARGS+=(--rate-limit-rps "${DEMO_RATE_LIMIT_RPS:-30}" --rate-limit-burst "${DEMO_RATE_LIMIT_BURST:-60}")
 fi
+OTEL_EXPORTER_OTLP_ENDPOINT="$OTLP_URL" OTEL_SERVICE_NAME="bloodbal" \
 "$BLOODBAL_BIN" --config "$DATA_DIR/bloodbal.toml" "${BB_EXTRA_ARGS[@]}" > "$DATA_DIR/logs/bloodbal.log" 2>&1 &
 PIDS+=($!)
 
@@ -466,9 +539,93 @@ if [ "$HAS_REALTIME" = "1" ]; then
     done
 fi
 
-# Pre-seed demo R2 buckets + demo D1 database & replicate WAL frames to both bloodrow nodes!
+# Pre-seed demo R2 buckets (incl. bloodhound cold snapshots) before starting bloodhound
 curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/vm-bucket" >/dev/null 2>&1 || true
 curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/bloodrow-snapshots" >/dev/null 2>&1 || true
+curl -sS --max-time 5 -X PUT "http://127.0.0.1:${B4_GW_PORT}/bloodhound-snapshots" >/dev/null 2>&1 || true
+
+if [ "$HAS_BLOODHOUND" = "1" ]; then
+    echo "==> 7/7 Starting bloodhound observability plane (127.0.0.1:${BH_PORT}, base_path=/observability)..."
+    mkdir -p "$DATA_DIR/bloodhound"
+    BH_RETENTION="$( [ "$DEMO_MODE" = "1" ] && echo 4 || echo 24 )"
+    BH_MAX_ROWS="$( [ "$DEMO_MODE" = "1" ] && echo 10000 || echo 50000 )"
+    cat > "$DATA_DIR/bloodhound.toml" <<EOF
+[server]
+listen = "127.0.0.1:${BH_PORT}"
+base_path = "/observability"
+data_dir = "${DATA_DIR}/bloodhound"
+retention_hours = ${BH_RETENTION}
+max_rows_per_table = ${BH_MAX_ROWS}
+
+[b4]
+endpoint = "http://127.0.0.1:${B4_GW_PORT}"
+bucket = "bloodhound-snapshots"
+snapshot_interval_sec = 300
+
+[[scrape]]
+name = "bloodbal"
+url = "http://127.0.0.1:${ADMIN_PORT}/metrics"
+interval_sec = 10
+
+[[monitors]]
+name = "edge-bloodbal"
+url = "http://127.0.0.1:${EDGE_PORT}/health"
+interval_sec = 15
+expect_status = 200
+expect_substring = "ok"
+for_checks = 2
+
+[[monitors]]
+name = "b4-r2"
+url = "http://127.0.0.1:${B4_GW_PORT}/_b4/health"
+interval_sec = 15
+expect_status = 200
+expect_substring = "data_shards"
+for_checks = 2
+
+[[monitors]]
+name = "bloodrow-sql"
+url = "http://127.0.0.1:${BR_PORT_0}/health"
+interval_sec = 15
+expect_status = 200
+expect_substring = "ok"
+for_checks = 2
+
+[[monitors]]
+name = "bloodpact-vsr"
+url = "http://127.0.0.1:${BP_HTTP_BASE}/health"
+interval_sec = 15
+expect_status = 200
+expect_substring = "is_primary"
+for_checks = 2
+
+[[alerts]]
+name = "cluster-error-rate"
+kind = "error_rate_pct"
+service = "*"
+threshold = 10.0
+for_checks = 3
+EOF
+    if [ "$HAS_REALTIME" = "1" ]; then
+        cat >> "$DATA_DIR/bloodhound.toml" <<EOF
+
+[[scrape]]
+name = "bloodmist-realtime"
+url = "http://127.0.0.1:${RT_PORT}/metrics"
+interval_sec = 10
+EOF
+    fi
+    "$BLOODHOUND_BIN" server --config "$DATA_DIR/bloodhound.toml" > "$DATA_DIR/logs/bloodhound.log" 2>&1 &
+    PIDS+=($!)
+    for _ in $(seq 1 80); do
+        if curl -sf "http://127.0.0.1:${BH_PORT}/health" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 0.1
+    done
+fi
+
+# Pre-seed demo D1 database & replicate WAL frames to both bloodrow nodes!
 for brp in "$BR_PORT_0" "$BR_PORT_1"; do
     curl -sS --max-time 5 -X POST "http://127.0.0.1:${brp}/client/v4/accounts/local/d1/database" \
         -H "Content-Type: application/json" -d '{"name":"demo"}' >/dev/null 2>&1 || true
@@ -488,13 +645,13 @@ for brp in "$BR_PORT_0" "$BR_PORT_1"; do
 done
 
 if [ "$SMOKE_MODE" = "1" ]; then
-    echo "==> Running live 14-process distributed cluster smoke verification..."
+    echo "==> Running live 15-process distributed cluster smoke verification..."
     step_check() {
         local label="$1"; shift
         local out
         if ! out=$("$@" 2>&1); then
             echo "[FAIL] ${label}: $out" >&2
-            for lf in "$DATA_DIR/logs/bloodbal.log" "$DATA_DIR/logs/petard.log" "$DATA_DIR/logs/realtime.log" "$DATA_DIR/logs/br0.log" "$DATA_DIR/logs/br1.log"; do
+            for lf in "$DATA_DIR/logs/bloodbal.log" "$DATA_DIR/logs/petard.log" "$DATA_DIR/logs/realtime.log" "$DATA_DIR/logs/bloodhound.log" "$DATA_DIR/logs/br0.log" "$DATA_DIR/logs/br1.log"; do
                 if [ -f "$lf" ]; then
                     echo "--- $(basename "$lf") ---" >&2
                     tail -n 15 "$lf" >&2 || true
@@ -537,7 +694,28 @@ if [ "$SMOKE_MODE" = "1" ]; then
         step_check "demo guard: D1 DROP TABLE blocked (403 readonly)" sh -c 'c="$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d "{\"sql\":\"DROP TABLE edge_items\",\"params\":[]}" "http://127.0.0.1:'"${EDGE_PORT}"'/client/v4/accounts/local/d1/database/demo/query")"; echo "http=$c"; test "$c" = "403"'
     fi
     step_check "HTTP/2 h2c edge /health (bloodbal H2)" curl -sS -i --max-time 5 --http2-prior-knowledge "http://127.0.0.1:${EDGE_PORT}/health" | grep -q 'HTTP/2 200'
-    echo "[PASS] All distributed Bloodmist processes (3x bloodpact + 6x b4 4+2 RS + b4 gw + 2x bloodrow + bloodkey + petard + realtime DO + bloodbal) verified end-to-end!"
+    if [ "$HAS_BLOODHOUND" = "1" ]; then
+        step_check "bloodhound UI (/observability base-path)" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/observability" | grep -q 'window.__BH_BASE__="/observability"'
+        step_check "bloodhound /observability/health" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/observability/health" | grep -q '"ok":true'
+        # Wait briefly for async OTLP trace batches + Prometheus scrapes to land in bloodhound
+        step_check "bloodhound live OTLP spans + Prometheus scrapes" sh -c '
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+                ov="$(curl -sf --max-time 5 "http://127.0.0.1:'"${EDGE_PORT}"'/observability/api/overview" || true)"
+                if printf "%s" "$ov" | grep -qE "\"spans_ingested\":[1-9]" && printf "%s" "$ov" | grep -qE "\"metrics_ingested\":[1-9]"; then
+                    printf "%s" "$ov"
+                    exit 0
+                fi
+                sleep 0.3
+            done
+            printf "%s" "${ov:-empty}"
+            exit 1
+        '
+        if [ "$DEMO_MODE" = "1" ]; then
+            step_check "demo guard: /observability/v1/traces blocked (404/405)" sh -c 'c="$(curl -s -o /dev/null -w "%{http_code}" -X POST -d "{}" "http://127.0.0.1:'"${EDGE_PORT}"'/observability/v1/traces")"; echo "http=$c"; test "$c" = "404" -o "$c" = "405"'
+            step_check "demo guard: /observability/api/federation blocked (404/405)" sh -c 'c="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:'"${EDGE_PORT}"'/observability/api/federation")"; echo "http=$c"; test "$c" = "404" -o "$c" = "405"'
+        fi
+    fi
+    echo "[PASS] All distributed Bloodmist processes (3x bloodpact + 6x b4 4+2 RS + b4 gw + 2x bloodrow + bloodkey + petard + realtime DO + bloodhound + bloodbal) verified end-to-end!"
     exit 0
 fi
 
@@ -545,6 +723,7 @@ echo ""
 echo "========================================================================="
 echo "  Bloodmist Distributed Multi-Node Cluster (Peer mTLS 1.3) is LIVE!"
 echo "  Front-door Edge (bloodbal):   http://127.0.0.1:${EDGE_PORT}/"
+echo "  Observability (bloodhound):   http://127.0.0.1:${EDGE_PORT}/observability"
 echo "  Admin Control Plane:          http://127.0.0.1:${ADMIN_PORT}/status"
 echo "  bloodpact 3-node VSR quorum:  127.0.0.1:${BP_HTTP_BASE}..$((BP_HTTP_BASE + 2)) (mTLS)"
 echo "  b4 4+2 RS (6 nodes + gw):     http://127.0.0.1:${EDGE_PORT}/r2/ (gw :${B4_GW_PORT})"
@@ -552,6 +731,6 @@ echo "  bloodrow 2-node SQL + D1:     http://127.0.0.1:${EDGE_PORT}/sql/ & /clie
 echo "  bloodkey KV:                  127.0.0.1:${KV_PORT}"
 echo "  petard ${PETARD_WORKERS}-worker HVF/KVM:      unix:${SOCK_PATH}"
 echo "  Logs:                         ${DATA_DIR}/logs/"
-echo "  Press Ctrl-C to stop all 14 processes."
+echo "  Press Ctrl-C to stop all 15 processes."
 echo "========================================================================="
 wait

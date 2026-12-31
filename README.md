@@ -7,7 +7,7 @@
 Every component in the stack is written in **Blood `0.0.28`** with **zero `unsafe` in Blood**, **zero lint findings**, **statically-linked AWS-LC TLS 1.3 & cryptography** (`tls.awslc` / `crypto.awslc` — zero dynamic `libssl`/`libcrypto` links), **end-to-end HTTP/2** (`h2` ALPN + `h2c`), and **OpenTelemetry** (`pkg/otel` W3C `traceparent` + OTLP/HTTP JSON export + Prometheus `/metrics`). The architecture scales cleanly in both directions:
 
 1. **Scale Down — Single-Binary Direct Mode (`./target/bloodmist`):** Embeds `bloodbal` (`pkg/h1`), AWS-LC TLS 1.3 + HTTP/2 (`h2`/`h2c`), Durable Objects + RFC 6455 WebSockets + SSE, cron/queue triggers, edge rate limiting, OpenTelemetry, `petard` (`DirectRuntime` HVF/KVM + `--workers N` multi-core pool / lock-free SHM IPC), `bloodkey` (`pkg/store` + BKDB persistence), `b4` (`pkg/engine`), and `bloodrow` (`rowstore` pure-Blood SQLite 3 + optional `--d1-compat`) in **one process with zero inter-tier sockets**.
-2. **Scale Up — Distributed Multi-Node Cluster (`./deploy/cluster-up.sh` or multi-host):** Splits each tier into a 14-process independently scalable cluster communicating over **AWS-LC Ed25519 Peer mTLS 1.3 & HTTP/2**, backed by `bloodpact` Multi-VSR+PAR consensus, `b4` 4+2 Cauchy Reed-Solomon erasure coding with BLAKE3 bit-rot scrubbing & self-healing, `bloodrow` HRW write forwarding + WAL-frame replication + PITR snapshots, and `bloodkey` replication + Sentinel HA. Runs comfortably on a **$5–$10/mo 2 vCPU / 2 GB RAM `/dev/kvm` VPS** using prebuilt SHA256-verified binaries + `bloodmist-web-bundle.tar.gz` (`deploy/cloud-init-kvm.yml`, zero Blood compiler or LTO on the VPS).
+2. **Scale Up — Distributed Multi-Node Cluster (`./deploy/cluster-up.sh` or multi-host):** Splits each tier into a 15-process independently scalable cluster communicating over **AWS-LC Ed25519 Peer mTLS 1.3 & HTTP/2**, backed by `bloodpact` Multi-VSR+PAR consensus, `b4` 4+2 Cauchy Reed-Solomon erasure coding with BLAKE3 bit-rot scrubbing & self-healing, `bloodrow` HRW write forwarding + WAL-frame replication + PITR snapshots, `bloodkey` replication + Sentinel HA, and **`bloodhound`** live OTLP/Prometheus/HDR observability mounted at `/observability`. Runs comfortably on a **$5–$10/mo 2 vCPU / 2 GB RAM `/dev/kvm` VPS** using prebuilt SHA256-verified binaries + `bloodmist-web-bundle.tar.gz` (`deploy/cloud-init-kvm.yml`, zero Blood compiler or LTO on the VPS).
 
 ## Architecture
 
@@ -60,7 +60,7 @@ flowchart TB
 ```mermaid
 flowchart TB
     Clients["Clients / Browsers / S3 & D1 SDKs<br/>HTTP/2 (h2/h2c), HTTPS (AWS-LC TLS 1.3), WS/SSE, RESP3/TLS"]
-    Collector["OpenTelemetry Collector & Prometheus<br/>End-to-End W3C traceparent + /metrics"]
+    Collector["bloodhound v0.1.3 Observability Plane (/observability)<br/>OTLP/HTTP Traces · Prometheus Scrapes · HDR P50/P95/P99 · b4 Cold Snapshots"]
 
     subgraph Edge["Edge Ingress, Compute & Realtime Tier"]
         LB["bloodbal Edge Proxies<br/>HTTP/2 + AWS-LC TLS 1.3 + O(1) Rate Limit + Health Checks"]
@@ -110,6 +110,7 @@ flowchart TB
 | **Object Store** | [`b4`](https://github.com/mcroydon/b4) (`v0.3.6`) | S3/R2-compatible object store with HTTP/2, AWS-LC SigV4 & TLS 1.3, multipart uploads, versioning, 4 MiB striped 4+2 Cauchy Reed-Solomon erasure coding, continuous BLAKE3 bit-rot scrubbing & self-healing, online node rebalancing, `bsqlite` B-tree metadata index, and Ed25519 Peer mTLS 1.3 |
 | **Consensus** | [`bloodpact`](https://github.com/mcroydon/bloodpact) (`v0.3.5`) | Multi-shard Viewstamped Replication (VSR+PAR) and SWIM+Lifeguard consensus providing Jepsen Knossos + Elle verified linearizable KV/CAS & multi-key atomic transactions (`POST /v1/txn`), online shard migration, log compaction, OpenTelemetry, `h2c`, and AWS-LC Ed25519 Peer mTLS 1.3 |
 | **Serverless SQL** | [`bloodrow`](https://github.com/mcroydon/bloodrow) (`v0.3.7`) | Pure-Blood serverless SQLite 3 (`bsqlite`, 100% C `sqlite3` interoperable) with HTTP/2, AWS-LC TLS 1.3 & SigV4, prepared-statement LRU cache, `BLRF` WAL-frame replication, HRW forwarding over Ed25519 Peer mTLS, `bloodpact` CAS fencing, `b4` PITR snapshots, per-tenant quotas, `--readonly` replicas, and opt-in `--d1-compat` |
+| **Observability** | [`bloodhound`](https://github.com/mcroydon/bloodhound) (`v0.1.3`) | Single-binary pure-Blood Datadog-style APM, metrics, logs, synthetics, and alerting server storing live cluster OTLP traces & Prometheus scrapes in `bsqlite` with HDR P50/P95/P99 latency, `b4` cold archive snapshots + `restore`, Ed25519 Peer mTLS federation, `--base-path /observability` UI, and `--top` TUI |
 | **Web Frontend** | [`blood-web`](https://github.com/anomalyco/blood-web) | Live SSR HTML, zero-JS Tier 0 pages, zero-import `wasm32` interactive islands (shared `web/island/pages.blood`), and native `WorkerReq`/`WorkerAction` edge routing |
 | **Load Generator** | [`bloodwrk`](https://github.com/mcroydon/bloodwrk) (`v0.3.4`) | Pure-Blood HTTP/1.1, HTTP/2 (`h2`/`h2c`), and AWS-LC TLS 1.3 load generator with fixed-memory HDR histograms, Coordinated Omission pacing, TOML scenarios, and CI regression gates |
 
@@ -143,9 +144,9 @@ flowchart TB
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318/v1/traces \
   ./target/bloodmist --config config/workers.toml --port 8443 --tls-cert cert.pem --tls-key key.pem --d1-compat
 
-# 2e. Run the full 14-process Ed25519 Peer mTLS 1.3 + HTTP/2 distributed cluster (using prebuilt releases)
-./deploy/cluster-up.sh --download-releases --demo-mode --smoke   # automated 22-check E2E smoke test
-./deploy/cluster-up.sh --download-releases --demo-mode           # or keep live on http://127.0.0.1:18080/
+# 2e. Run the full 15-process Ed25519 Peer mTLS 1.3 + HTTP/2 + bloodhound cluster (using prebuilt releases)
+./deploy/cluster-up.sh --download-releases --demo-mode --smoke   # automated 27-check E2E smoke test
+./deploy/cluster-up.sh --download-releases --demo-mode           # or keep live on http://127.0.0.1:18080/ & /observability
 ```
 
 See [deploy/README.md](deploy/README.md) for zero-compiler **$5–$10/mo 2 GB `/dev/kvm` VPS provisioning** (`deploy/cloud-init-kvm.yml`), zero-egress `systemd` lockdown, Cloudflare Tunnel / Tailscale Funnel ingress, and hardened Docker/Podman deployment.
@@ -206,13 +207,13 @@ python3 tools/multicore_probe.py ./target/bloodmist
 python3 tools/prod_dx_probe.py ./target/bloodmist
 python3 tools/wasi_dirty_probe.py ./target/bloodmist
 
-# Full 14-process Ed25519 Peer mTLS 1.3 + HTTP/2 distributed cluster smoke test
+# Full 15-process Ed25519 Peer mTLS 1.3 + HTTP/2 + bloodhound distributed cluster smoke test
 ./deploy/cluster-up.sh --download-releases --demo-mode --smoke
 ```
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) — covering shipped **v0.5.17** (Direct Blood-to-Blood single binary & 14-process distributed cluster uniting `bloodbal`, `petard`, `bloodkey`, `b4`, `bloodrow`, `bloodpact`, and `blood-web` on Blood `0.0.28` with statically-linked AWS-LC TLS 1.3/Crypto, end-to-end HTTP/2, Durable Objects/WS/SSE, WASI Preview 1, dirty-page snapshots, D1 compat, OpenTelemetry, and 2 GB KVM VPS deployment).
+See [ROADMAP.md](ROADMAP.md) — covering shipped **v0.5.18** (Direct Blood-to-Blood single binary & 15-process distributed cluster uniting `bloodbal`, `petard`, `bloodkey`, `b4`, `bloodrow`, `bloodpact`, `bloodhound`, and `blood-web` on Blood `0.0.28` with statically-linked AWS-LC TLS 1.3/Crypto, end-to-end HTTP/2, Durable Objects/WS/SSE, WASI Preview 1, dirty-page snapshots, D1 compat, live `/observability` OTLP APM, and 2 GB KVM VPS deployment).
 
 ## License
 
