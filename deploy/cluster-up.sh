@@ -96,9 +96,14 @@ B4_NODE_BASE="${B4_NODE_BASE:-$((BASE_PORT + 210))}"
 BR_PORT_0="${BR_PORT_0:-$((BASE_PORT + 300))}"
 BR_PORT_1="${BR_PORT_1:-$((BASE_PORT + 301))}"
 BH_PORT="${BH_PORT:-$((BASE_PORT + 400))}"
+BH_INGEST_PORT="${BH_INGEST_PORT:-$((BASE_PORT + 401))}"
 OTLP_URL=""
 if [ "$HAS_BLOODHOUND" = "1" ]; then
-    OTLP_URL="http://127.0.0.1:${BH_PORT}/v1/traces"
+    if [ "$DEMO_MODE" = "1" ]; then
+        OTLP_URL="http://127.0.0.1:${BH_INGEST_PORT}/v1/traces"
+    else
+        OTLP_URL="http://127.0.0.1:${BH_PORT}/v1/traces"
+    fi
 fi
 DEFAULT_WORKERS=4
 if [ "$(uname -s)" = "Darwin" ]; then DEFAULT_WORKERS=2; fi
@@ -555,9 +560,16 @@ if [ "$HAS_BLOODHOUND" = "1" ]; then
     mkdir -p "$DATA_DIR/bloodhound"
     BH_RETENTION="$( [ "$DEMO_MODE" = "1" ] && echo 4 || echo 24 )"
     BH_MAX_ROWS="$( [ "$DEMO_MODE" = "1" ] && echo 10000 || echo 50000 )"
+    BH_DEMO_SERVER_LINES=""
+    if [ "$DEMO_MODE" = "1" ]; then
+        BH_DEMO_SERVER_LINES="ingest_listen = \"127.0.0.1:${BH_INGEST_PORT}\"
+readonly_ui = true
+redact = true"
+    fi
     cat > "$DATA_DIR/bloodhound.toml" <<EOF
 [server]
 listen = "127.0.0.1:${BH_PORT}"
+${BH_DEMO_SERVER_LINES}
 base_path = "/observability"
 data_dir = "${DATA_DIR}/bloodhound"
 retention_hours = ${BH_RETENTION}
@@ -717,6 +729,9 @@ if [ "$SMOKE_MODE" = "1" ]; then
             exit 1
         '
         if [ "$DEMO_MODE" = "1" ]; then
+            step_check "demo guard: bloodhound readonly_ui + redacted active" sh -c 'h="$(curl -sf --max-time 5 "http://127.0.0.1:'"${EDGE_PORT}"'/observability/health")"; printf "%s" "$h" | grep -q "\"readonly_ui\":true" && printf "%s" "$h" | grep -q "\"redacted\":true"'
+            step_check "demo guard: monitor targets redacted (no 127.0.0.1)" sh -c 'm="$(curl -sf --max-time 5 "http://127.0.0.1:'"${EDGE_PORT}"'/observability/api/monitors")"; printf "%s" "$m" | grep -q "internal://" && ! printf "%s" "$m" | grep -q "127.0.0.1"'
+            step_check "demo guard: metric backend labels redacted (no unix paths or IPs)" sh -c 'm="$(curl -sf --max-time 5 "http://127.0.0.1:'"${EDGE_PORT}"'/observability/api/metrics?name=bloodbal_backend_healthy")"; printf "%s" "$m" | grep -q "unix-socket" && ! printf "%s" "$m" | grep -q "petard.sock" && ! printf "%s" "$m" | grep -q "127.0.0.1"'
             step_check "demo guard: /observability/v1/traces blocked (404/405)" sh -c 'c="$(curl -s -o /dev/null -w "%{http_code}" -X POST -d "{}" "http://127.0.0.1:'"${EDGE_PORT}"'/observability/v1/traces")"; echo "http=$c"; test "$c" = "404" -o "$c" = "405"'
             step_check "demo guard: /observability/api/federation blocked (404/405)" sh -c 'c="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:'"${EDGE_PORT}"'/observability/api/federation")"; echo "http=$c"; test "$c" = "404" -o "$c" = "405"'
         fi

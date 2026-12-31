@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.20"
+priv const BLOODMIST_VERSION: str = "0.5.21"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const DEMO_MAX_REQ_BODY: u64 = 262_144u64
 priv const MAX_PLAYGROUND_BODY: u64 = 4_096u64
