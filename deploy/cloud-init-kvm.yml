@@ -167,7 +167,7 @@ runcmd:
     set -euo pipefail
     cd /opt/blood
     git clone --depth 1 --branch v0.3.12 https://github.com/mcroydon/petard.git
-    git clone --depth 1 --branch v0.5.18 https://github.com/mcroydon/bloodmist.git
+    git clone --depth 1 --branch v0.5.19 https://github.com/mcroydon/bloodmist.git
     (cd petard && chmod +x scripts/build_guests.sh && ./scripts/build_guests.sh)
     chmod +x bloodmist/deploy/download-releases.sh bloodmist/deploy/cluster-up.sh bloodmist/deploy/gen-mtls-certs.sh
     bloodmist/deploy/download-releases.sh --with-bloodmist /opt/blood/bloodmist/target/cluster-bins
