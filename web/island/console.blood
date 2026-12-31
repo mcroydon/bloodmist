@@ -70,7 +70,7 @@ pub fn State.initial(_init: str) -> State {
     State {
         active_service: "ready"
         status_line: "Click any microservice, storage, consensus, or telemetry control below."
-        response_body: "{\"stack\":\"bloodmist v0.5.19 (Blood 0.0.28 + AWS-LC TLS 1.3/Crypto + HTTP/2): bloodbal v0.4.5 + petard v0.3.12 + bloodkey v0.9.4 + b4 v0.3.6 + bloodrow v0.3.7 + bloodpact v0.3.5 + bloodhound v0.1.4 + Ed25519 Peer mTLS + Durable Objects/WS/SSE\"}"
+        response_body: "{\"stack\":\"bloodmist v0.5.20 (Blood 0.0.28 + AWS-LC TLS 1.3/Crypto + HTTP/2): bloodbal v0.4.5 + petard v0.3.12 + bloodkey v0.9.4 + b4 v0.3.6 + bloodrow v0.3.7 + bloodpact v0.3.5 + bloodhound v0.1.5 + Ed25519 Peer mTLS + Durable Objects/WS/SSE\"}"
         calls_made: 0u64
         next_req_id: REQ_ACTION_BASE
         pending_req: 0u32

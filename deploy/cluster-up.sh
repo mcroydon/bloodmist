@@ -485,6 +485,12 @@ strip_prefix = false
 
 [[routes]]
 host = ""
+path_prefix = "/observability/opentelemetry."
+pool = "petard"
+strip_prefix = false
+
+[[routes]]
+host = ""
 path_prefix = "/observability/api/snapshot"
 pool = "petard"
 strip_prefix = false
