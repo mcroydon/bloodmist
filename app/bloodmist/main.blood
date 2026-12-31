@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.21"
+priv const BLOODMIST_VERSION: str = "0.5.22"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const DEMO_MAX_REQ_BODY: u64 = 262_144u64
 priv const MAX_PLAYGROUND_BODY: u64 = 4_096u64
@@ -572,7 +572,7 @@ priv fn try_serve_one(
     mut otel_rt: OtelRuntime
     now_ms: u64
 ) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto
 } {
     if slot.in_flight || slot.rx.len() == 0u64 { return 0u8 }
 
@@ -709,7 +709,7 @@ priv fn serve_parsed_request(
     mut otel_rt: OtelRuntime
     now_ms: u64
 ) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto
 } {
     let ParsedReqFields { method, raw_target, host, headers_block, in_tp, in_ts, body } = move req
     let (req_path, req_query) = daemon.split_target(raw_target)

@@ -43,7 +43,7 @@ Run the full **multi-node Peer mTLS 1.3 distributed cluster** locally or deploy 
 [cloud-init-kvm.yml](cloud-init-kvm.yml) (mirrored in [cloud-init-hetzner.yml](cloud-init-hetzner.yml)) provisions **3 nested isolation boundaries** using SHA256-verified prebuilt binaries + WASM/web bundle (no Blood compiler or LTO needed on the VPS, so provisioning finishes cleanly inside **2 GB RAM**):
 1. **Disposable Cloud KVM VPS** — key-only SSH (`ssh_pwauth: false`), zero secrets/tokens on host, UFW inbound deny (only SSH `22/tcp`, zero HTTP/HTTPS ports exposed).
 2. **Hardened `systemd` eBPF Sandbox (`bloodmist-cluster.service`)** — `IPAddressDeny=any` + `IPAddressAllow=localhost` (zero outbound internet egress even under full compromise!), `ProtectSystem=strict`, `/opt/blood` owned `root:root` read-only, `CapabilityBoundingSet=` (zero Linux caps), `DevicePolicy=closed` (`/dev/kvm` only), `MemoryDenyWriteExecute=yes`, seccomp `@system-service` filter, `noexec,nosuid,nodev` 512 MiB `tmpfs` state, `MemoryMax=1536M`, `PETARD_WORKERS=2`, and nightly 04:00 UTC wipe (`bloodmist-reset.timer`).
-3. **Hardware KVM MicroVMs (`petard v0.3.12`)** — 7-hypercall TCB, W^X/NX, 64 KB guard pages, 0-capability Lua Playground (`50 ms` watchdog, `500K` step gas).
+3. **Hardware KVM MicroVMs (`petard v0.3.13`)** — 7-hypercall TCB, W^X/NX, 64 KB guard pages, 0-capability Lua Playground (`50 ms` watchdog, `500K` step gas, semantic `403`/`408`/`413`/`422`/`429` error responses).
 
 A separate unprivileged **`bloodmist-tunnel.service`** (`cloudflared`) is the only process with outbound internet access:
 

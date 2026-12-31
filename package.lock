@@ -4,8 +4,8 @@ Lock {
       name: "abi"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.6"
-      commit: "b20a91a28c5f0e9932952731fc5fb0d0ad44ffff"
-      hash: "blake3:ee96c23865fac5cf4402ea7073478a9b0d445f18f20748c74e1235810bc71996"
+      commit: "75941ab02531294ab6e3579a4751ca66ff3b9164"
+      hash: "blake3:2a0c60adbe3b4c6efa7230a60854ae1ede3b7c12efc94ecd804efeae44199bd6"
       path: "pkg/abi"
     }
     LockedDep {
@@ -52,8 +52,8 @@ Lock {
       name: "daemon"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.6"
-      commit: "b20a91a28c5f0e9932952731fc5fb0d0ad44ffff"
-      hash: "blake3:32d00b3c8da2517a631ec0cbb67fb615b774c91936d9cf0c5fbd2690a92cd0a3"
+      commit: "75941ab02531294ab6e3579a4751ca66ff3b9164"
+      hash: "blake3:8fab210f1057c0cc2ad205afe65526be6073bedf1dc0607d69a95d9ce3d402af"
       path: "pkg/daemon"
       deps: ["abi", "hv", "kvclient", "loader", "petard", "policy", "snapshot"]
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
@@ -118,7 +118,7 @@ Lock {
       name: "hv"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.6"
-      commit: "b20a91a28c5f0e9932952731fc5fb0d0ad44ffff"
+      commit: "75941ab02531294ab6e3579a4751ca66ff3b9164"
       hash: "blake3:e45b914805d5cad2f95cc0421a6eeb4c23630bd6960bdf76805927379aebe1fc"
       path: "pkg/hv"
       deps: ["abi"]
@@ -128,7 +128,7 @@ Lock {
       name: "kvclient"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.3"
-      commit: "b20a91a28c5f0e9932952731fc5fb0d0ad44ffff"
+      commit: "75941ab02531294ab6e3579a4751ca66ff3b9164"
       hash: "blake3:9e52fe6bb7d3b819b72489aea81010959c4ea626bc89d2451b9f0144ffe1e3fa"
       path: "pkg/kvclient"
       caps: [.Net]
@@ -137,7 +137,7 @@ Lock {
       name: "loader"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.3"
-      commit: "b20a91a28c5f0e9932952731fc5fb0d0ad44ffff"
+      commit: "75941ab02531294ab6e3579a4751ca66ff3b9164"
       hash: "blake3:b47f369bebdac3e0a8ddb856e6921928a51832bf4143a0e273e4a176419e690f"
       path: "pkg/loader"
       deps: ["abi"]
@@ -186,7 +186,7 @@ Lock {
       name: "petard"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.6"
-      commit: "b20a91a28c5f0e9932952731fc5fb0d0ad44ffff"
+      commit: "75941ab02531294ab6e3579a4751ca66ff3b9164"
       hash: "blake3:7cf6a46ff2716719aaecbeea7b010a5e5d2c1f99ec7ee1e3ed8e1810e0a98321"
       path: "pkg/petard"
       deps: ["abi", "hv", "kvclient", "loader", "policy", "snapshot"]
@@ -197,7 +197,7 @@ Lock {
       name: "policy"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.3"
-      commit: "b20a91a28c5f0e9932952731fc5fb0d0ad44ffff"
+      commit: "75941ab02531294ab6e3579a4751ca66ff3b9164"
       hash: "blake3:4037be1a2ea74a87d3eefa832f48dc6335bac43b48a615a788edbea78f91da24"
       path: "pkg/policy"
       deps: ["abi"]
@@ -274,7 +274,7 @@ Lock {
       name: "snapshot"
       url: "https://github.com/mcroydon/petard.git"
       version: "0.3.3"
-      commit: "b20a91a28c5f0e9932952731fc5fb0d0ad44ffff"
+      commit: "75941ab02531294ab6e3579a4751ca66ff3b9164"
       hash: "blake3:445ec50d37df47d3fb1f86d05fcc9b32c81d300d14afeeabe92a8370703f072d"
       path: "pkg/snapshot"
       deps: ["abi", "hv"]

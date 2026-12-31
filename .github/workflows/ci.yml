@@ -94,7 +94,7 @@ jobs:
               exit 0
             fi
           fi
-          git clone --depth 1 --branch v0.3.12 https://github.com/mcroydon/petard.git ../petard
+          git clone --depth 1 --branch v0.3.13 https://github.com/mcroydon/petard.git ../petard
           (cd ../petard && chmod +x scripts/build_guests.sh && ./scripts/build_guests.sh)
           python3 tools/direct_probe.py ./target/bloodmist
           python3 tools/tls_probe.py ./target/bloodmist

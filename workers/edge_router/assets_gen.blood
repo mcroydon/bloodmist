@@ -2,5 +2,5 @@
 namespace edge_router
 
 pub const CSS_URL: str = "/assets/styles.493a66c3b68c.css"
-pub const ISLAND_URL: str = "/assets/console_island.dd15f7ddd480.wasm"
+pub const ISLAND_URL: str = "/assets/console_island.af6ff5383e31.wasm"
 pub const RUNTIME_URL: str = "/assets/blood-dom.d959747c25c9.js"

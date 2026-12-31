@@ -70,7 +70,7 @@ pub fn State.initial(_init: str) -> State {
     State {
         active_service: "ready"
         status_line: "Click any microservice, storage, consensus, or telemetry control below."
-        response_body: "{\"stack\":\"bloodmist v0.5.21 (Blood 0.0.28 + AWS-LC TLS 1.3/Crypto + HTTP/2): bloodbal v0.4.5 + petard v0.3.12 + bloodkey v0.9.4 + b4 v0.3.6 + bloodrow v0.3.7 + bloodpact v0.3.5 + bloodhound v0.1.6 + Ed25519 Peer mTLS + Durable Objects/WS/SSE\"}"
+        response_body: "{\"stack\":\"bloodmist v0.5.22 (Blood 0.0.28 + AWS-LC TLS 1.3/Crypto + HTTP/2): bloodbal v0.4.6 + petard v0.3.13 + bloodkey v0.9.5 + b4 v0.3.7 + bloodrow v0.3.8 + bloodpact v0.3.6 + bloodhound v0.1.7 + Ed25519 Peer mTLS + Durable Objects/WS/SSE\"}"
         calls_made: 0u64
         next_req_id: REQ_ACTION_BASE
         pending_req: 0u32
@@ -247,10 +247,11 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
             let st = json_field_str(body, "\"status\":")
             let run_us = json_field_digits(body, "\"run_us\":")
             let hc = json_field_digits(body, "\"hypercalls\":")
+            let prefix = if reply.status >= 400u16 { "BLOCKED (HTTP ${reply.status})" } else { "HTTP ${reply.status}" }
             if !st.is_empty() {
-                s.pg_status = "HTTP ${reply.status} · status=${st} · run=${run_us}us · hypercalls=${hc}"
+                s.pg_status = "${prefix} · status=${st} · run=${run_us}us · hypercalls=${hc}"
             } else {
-                s.pg_status = "HTTP ${reply.status} from lua_playground"
+                s.pg_status = "${prefix} from lua_playground"
             }
             s.pg_output = body
             true

@@ -692,7 +692,8 @@ if [ "$SMOKE_MODE" = "1" ]; then
     step_check "edge /r2/_b4/health (4+2 RS)" curl -sf --max-time 5 "http://127.0.0.1:${EDGE_PORT}/r2/_b4/health" | grep -q '"data_shards":4'
     step_check "edge /r2/_b4/scrub (6-node RS scrub)" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/r2/_b4/scrub" | grep -q '"ok":true'
     step_check "playground (0-cap Lua microVM)" curl -sf --max-time 5 -X POST -d 'print("pg=" .. tostring(6*7))' "http://127.0.0.1:${EDGE_PORT}/v1/apps/lua_playground/run" | grep -q 'pg=42'
-    step_check "playground hostile escape denied" curl -sS --max-time 5 -X POST -d 'print(clock_ns())' "http://127.0.0.1:${EDGE_PORT}/v1/apps/lua_playground/run" | grep -q 'unauthorized_host_call'
+    step_check "playground hostile escape denied (HTTP 403)" sh -c 'out="$(curl -sS --max-time 5 -w "\n%{http_code}" -X POST -d "print(clock_ns())" "http://127.0.0.1:'"${EDGE_PORT}"'/v1/apps/lua_playground/run")"; code="$(printf "%s" "$out" | tail -n 1)"; echo "http=$code $out"; test "$code" = "403" && printf "%s" "$out" | grep -q "unauthorized_host_call"'
+    step_check "playground hostile infloop killed (HTTP 408)" sh -c 'out="$(curl -sS --max-time 5 -w "\n%{http_code}" -X POST -d "while true do end" "http://127.0.0.1:'"${EDGE_PORT}"'/v1/apps/lua_playground/run")"; code="$(printf "%s" "$out" | tail -n 1)"; echo "http=$code $out"; test "$code" = "408" && printf "%s" "$out" | grep -q "step limit exceeded"'
     step_check "wasm /api/counter (bloodkey)" curl -sf --max-time 5 -X POST "http://127.0.0.1:${EDGE_PORT}/api/counter" | grep -q '"count":1'
     step_check "lua /api/lua?storage=1 (KV+R2+SQL)" curl -sS --max-time 10 -X POST -d 'cluster-4plus2-mtls' "http://127.0.0.1:${EDGE_PORT}/api/lua?storage=1" | grep -q '"r2_echo":"cluster-4plus2-mtls"'
     step_check "native /api/sha256" curl -sf --max-time 5 -X POST -d 'bloodmist-cluster' "http://127.0.0.1:${EDGE_PORT}/api/sha256" | grep -qE '^[0-9a-f]{64}$'
@@ -754,4 +755,12 @@ echo "  petard ${PETARD_WORKERS}-worker HVF/KVM:      unix:${SOCK_PATH}"
 echo "  Logs:                         ${DATA_DIR}/logs/"
 echo "  Press Ctrl-C to stop all 15 processes."
 echo "========================================================================="
-wait
+# Exit as soon as ANY child daemon dies (bash 4.3+) so systemd Restart=on-failure auto-heals the cluster
+if [ "${BASH_VERSINFO[0]:-0}" -gt 4 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 3 ]; }; then
+    wait -n
+    rc=$?
+    echo "ERROR: a cluster daemon exited unexpectedly (status=${rc}); shutting down cluster for restart." >&2
+    exit 1
+else
+    wait
+fi

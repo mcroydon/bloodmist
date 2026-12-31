@@ -7,7 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/blood
-RUN git clone --depth 1 --branch v0.3.12 https://github.com/mcroydon/petard.git \
+RUN git clone --depth 1 --branch v0.3.13 https://github.com/mcroydon/petard.git \
     && (cd petard && chmod +x scripts/build_guests.sh && ./scripts/build_guests.sh)
 
 COPY . /opt/blood/bloodmist
