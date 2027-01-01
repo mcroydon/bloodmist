@@ -678,7 +678,7 @@ if [ "$SMOKE_MODE" = "1" ]; then
             return 1
         fi
         echo "  [ok] ${label}: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-120)" >&2
-        printf '%s' "$out"
+        printf '%s' "$out" || true
     }
     BP_HEALTH="$(step_check "bloodpact /health" curl -sS --max-time 5 "http://127.0.0.1:${BP_HTTP_BASE}/health")"
     printf '%s' "$BP_HEALTH" | grep -q '"is_primary"'

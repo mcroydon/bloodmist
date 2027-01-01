@@ -32,7 +32,7 @@ priv fn send_slot_raw_bytes(
     mut tls_rt: TlsRuntime
     idx: u64
     data: [u8]
-) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls, std.os.Libc } {
     if data.is_empty() { return true }
     let empty: [u8; 0] = []
     if !slot.is_tls {
@@ -47,7 +47,7 @@ priv fn h2_open_client_conn(
     mut tls_rt: TlsRuntime
     idx: u64
     max_body: u64
-) -> Option<http.H2Conn> needs { std.sys.Net, std.sys.Clock, std.sys.Random, tls.Tls } {
+) -> Option<http.H2Conn> needs { std.sys.Net, std.sys.Clock, std.sys.Random, tls.Tls, std.os.Libc } {
     let key = try { std.crypto.SipKey.random()? } catch {
         std.os.Errno { .. } => std.crypto.SipKey.from_bytes([0u8; 16])
     }
@@ -143,7 +143,7 @@ priv fn send_h2_direct_resp(
     idx: u64
     stream_id: u32
     resp: daemon.DirectResponse
-) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls, std.os.Libc } {
     let taken = std.mem.replace(mut slot.h2, .None)
     let .Some(c) = move taken else { return false }
     let code = "${resp.status_code}"

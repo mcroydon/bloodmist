@@ -8,9 +8,10 @@
 ///   - `bloodrow` (`pkg/engine` -> `rowstore`): in-process pure-Blood SQLite 3 database engine (zero sockets!)
 Package {
     name: "bloodmist"
-    version: "0.5.22"
+    version: "0.5.23"
     src: "."
     entry: "bloodmist.main"
+    ffi: .Some { value: Ffi {} }
     deps: [
         Dep {
             name: "h1"
@@ -33,6 +34,7 @@ Package {
         Dep {
             name: "crypto.awslc"
             source: .Blood
+            caps: [.Random]
             allow_ffi: true
         }
         Dep {
@@ -73,7 +75,7 @@ Package {
             name: "abi"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "75941ab02531294ab6e3579a4751ca66ff3b9164"
+                rev: "1fa45d3def4d92cf331b8b03f2ceff2eb44cf7c1"
                 path: "pkg/abi"
             }
         }
@@ -81,7 +83,7 @@ Package {
             name: "policy"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "75941ab02531294ab6e3579a4751ca66ff3b9164"
+                rev: "1fa45d3def4d92cf331b8b03f2ceff2eb44cf7c1"
                 path: "pkg/policy"
             }
         }
@@ -89,7 +91,7 @@ Package {
             name: "hv"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "75941ab02531294ab6e3579a4751ca66ff3b9164"
+                rev: "1fa45d3def4d92cf331b8b03f2ceff2eb44cf7c1"
                 path: "pkg/hv"
             }
             allow_ffi: true
@@ -98,7 +100,7 @@ Package {
             name: "daemon"
             source: .Git {
                 url: "https://github.com/mcroydon/petard.git"
-                rev: "75941ab02531294ab6e3579a4751ca66ff3b9164"
+                rev: "1fa45d3def4d92cf331b8b03f2ceff2eb44cf7c1"
                 path: "pkg/daemon"
             }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
@@ -108,7 +110,7 @@ Package {
             name: "s3xml"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "14dd499747b1a625e9d0cc3d99f3fadd2c42f46c"
+                rev: "aabb63d8ae8f694c3e4106a52a8adafacab82936"
                 path: "pkg/s3xml"
             }
             caps: []
@@ -117,34 +119,37 @@ Package {
             name: "chunk"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "14dd499747b1a625e9d0cc3d99f3fadd2c42f46c"
+                rev: "aabb63d8ae8f694c3e4106a52a8adafacab82936"
                 path: "pkg/chunk"
             }
             caps: [.Clock, .Fs, .Net, .Random]
+            allow_ffi: true
         }
         Dep {
             name: "meta"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "14dd499747b1a625e9d0cc3d99f3fadd2c42f46c"
+                rev: "aabb63d8ae8f694c3e4106a52a8adafacab82936"
                 path: "pkg/meta"
             }
             caps: [.Clock, .Fs, .Net, .Random, .Stdio]
+            allow_ffi: true
         }
         Dep {
             name: "engine"
             source: .Git {
                 url: "https://github.com/mcroydon/b4.git"
-                rev: "14dd499747b1a625e9d0cc3d99f3fadd2c42f46c"
+                rev: "aabb63d8ae8f694c3e4106a52a8adafacab82936"
                 path: "pkg/engine"
             }
             caps: [.Clock, .Fs, .Net, .Random, .Stdio]
+            allow_ffi: true
         }
         Dep {
             name: "rowproto"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodrow.git"
-                rev: "ebe484d797900ef150c6202e42e9845ecd2766dc"
+                rev: "479f4456bc92065391a95a644decf9d0474ab4b0"
                 path: "pkg/proto"
             }
             caps: []
@@ -153,7 +158,7 @@ Package {
             name: "rowstore"
             source: .Git {
                 url: "https://github.com/mcroydon/bloodrow.git"
-                rev: "ebe484d797900ef150c6202e42e9845ecd2766dc"
+                rev: "479f4456bc92065391a95a644decf9d0474ab4b0"
                 path: "pkg/engine"
             }
             caps: [.Clock, .Fs, .Net, .Random, .Stdio]

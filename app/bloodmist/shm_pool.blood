@@ -474,7 +474,7 @@ priv fn shm_pool_drain_replies(
     kv_persist: std.sync.Mutex<KvPersistState>
     mut log_ring: LogRing
     now_ms: u64
-) needs { hv.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, tls.Tls, crypto.Crypto } {
+) needs { hv.Sys, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, tls.Tls, crypto.Crypto, std.os.Libc } {
     let n = pool.channels.len()
     for _ in 0u64..16u64 {
         let saw_rpc = false

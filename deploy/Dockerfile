@@ -7,14 +7,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/blood
-RUN git clone --depth 1 --branch v0.3.13 https://github.com/mcroydon/petard.git \
+RUN git clone --depth 1 --branch v0.3.14 https://github.com/mcroydon/petard.git \
     && (cd petard && chmod +x scripts/build_guests.sh && ./scripts/build_guests.sh)
 
 COPY . /opt/blood/bloodmist
 WORKDIR /opt/blood/bloodmist
 RUN chmod +x deploy/download-releases.sh deploy/cluster-up.sh deploy/gen-mtls-certs.sh \
     && deploy/download-releases.sh /opt/blood/bloodmist/target/cluster-bins \
-    && curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/main/install.sh | sh -s -- --version 0.0.28 \
+    && curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/main/install.sh | sh -s -- --version 0.0.30 \
     && PATH="/root/.blood/bin:$PATH" ./scripts/build.sh
 
 FROM debian:bookworm-slim

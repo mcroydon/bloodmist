@@ -12,7 +12,7 @@
 ///     -> bloodrow `rowstore.RowStore` (in-process pure-Blood SQLite 3)
 namespace bloodmist
 
-priv const BLOODMIST_VERSION: str = "0.5.22"
+priv const BLOODMIST_VERSION: str = "0.5.23"
 priv const MAX_REQ_BODY: u64 = 1_048_576u64
 priv const DEMO_MAX_REQ_BODY: u64 = 262_144u64
 priv const MAX_PLAYGROUND_BODY: u64 = 4_096u64
@@ -91,7 +91,7 @@ priv fn close_slot(
     mut tls_rt: TlsRuntime
     mut poll: std.sys.Poller
     idx: u64
-) needs { std.sys.Net, std.sys.Poll, tls.Tls } {
+) needs { std.sys.Net, std.sys.Poll, tls.Tls, std.os.Libc } {
     if !slots[idx].alive { return }
     let rfd = slots[idx].raw_fd
     if slots[idx].is_tls {
@@ -118,7 +118,7 @@ priv fn close_slot(
     }
 }
 
-priv fn flush_wire_tx(mut slot: ClientSlot) -> bool needs { std.sys.Net } {
+priv fn flush_wire_tx(mut slot: ClientSlot) -> bool needs { std.sys.Net, std.os.Libc } {
     if slot.wire_tx.is_empty() { return true }
     let f = std.os.from_raw(slot.raw_fd)
     let ok = true
@@ -155,7 +155,7 @@ priv fn sync_slot_poll_interest(mut poll: std.sys.Poller, idx: u64, slot: Client
     }
 }
 
-priv fn send_vectored_bounded(raw_fd: i32, head: [u8], body: [u8]) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn send_vectored_bounded(raw_fd: i32, head: [u8], body: [u8]) -> bool needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
     let f = std.os.from_raw(raw_fd)
     let h_off: u64 = 0u64
     let b_off: u64 = 0u64
@@ -196,7 +196,7 @@ priv fn send_direct_resp_stream(
     h2_stream_id: u32
     resp: daemon.DirectResponse
     keep_alive: bool
-) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls, std.os.Libc } {
     if h2_stream_id > 0u32 {
         return send_h2_direct_resp(mut slot, mut tls_rt, idx, h2_stream_id, resp)
     }
@@ -224,7 +224,7 @@ priv fn send_direct_resp(
     idx: u64
     resp: daemon.DirectResponse
     keep_alive: bool
-) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls } {
+) -> bool needs { std.sys.Net, std.sys.Clock, tls.Tls, std.os.Libc } {
     send_direct_resp_stream(mut slot, mut tls_rt, idx, 0u32, resp, keep_alive)
 }
 
@@ -234,7 +234,7 @@ priv fn send_simple_err(
     idx: u64
     status: str
     body: str
-) needs { std.sys.Net, std.sys.Clock, tls.Tls } {
+) needs { std.sys.Net, std.sys.Clock, tls.Tls, std.os.Libc } {
     let bb = std.bytes.of_str(body)
     let head = "HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${bb.len()}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\nServer: bloodmist/${BLOODMIST_VERSION}\r\n\r\n"
     let hb = std.bytes.of_str(head)
@@ -572,7 +572,7 @@ priv fn try_serve_one(
     mut otel_rt: OtelRuntime
     now_ms: u64
 ) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto, std.os.Libc
 } {
     if slot.in_flight || slot.rx.len() == 0u64 { return 0u8 }
 
@@ -709,7 +709,7 @@ priv fn serve_parsed_request(
     mut otel_rt: OtelRuntime
     now_ms: u64
 ) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto, std.os.Libc
 } {
     let ParsedReqFields { method, raw_target, host, headers_block, in_tp, in_ts, body } = move req
     let (req_path, req_query) = daemon.split_target(raw_target)
@@ -1203,7 +1203,7 @@ priv struct DirectOpts {
 }
 
 priv fn run_direct(opts: DirectOpts) -> u8 needs {
-    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, tls.Tls, crypto.Crypto
+    hv.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Process, tls.Tls, crypto.Crypto, std.os.Libc
 } {
     let config_path = opts.config_path
     let bind_override = opts.bind_override
@@ -1729,8 +1729,8 @@ priv fn run_direct(opts: DirectOpts) -> u8 needs {
     0u8
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, hv.Sys, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live } {
+pub fn main() -> u8 needs { std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, hv.Sys, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live } {
         let args = std.os.args()
         if args.len() > 0u64 {
             if args[0u64] == "init" { return run_cli_init(args) }
