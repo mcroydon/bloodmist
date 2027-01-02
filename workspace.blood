@@ -2,6 +2,7 @@ Workspace {
     toolchain: "0.0.30"
     members: [
         "app/bloodmist",
+        "app/browser",
         "web/island",
         "web/site",
         "workers/edge_router",
@@ -12,7 +13,6 @@ Workspace {
         Grant { via: ["daemon", "petard"], source: .Git { url: "https://github.com/mcroydon/petard.git", path: "pkg/petard" }, caps: [.Clock, .Net, .Random], allow_ffi: true }
         Grant { via: ["daemon", "snapshot"], source: .Git { url: "https://github.com/mcroydon/petard.git", path: "pkg/snapshot" }, allow_ffi: true }
         Grant { via: ["daemon", "kvclient"], source: .Git { url: "https://github.com/mcroydon/petard.git", path: "pkg/kvclient" }, caps: [.Net] }
-        Grant { via: ["rowstore", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Grant { via: ["persist", "dispatch"], source: .Git { url: "https://github.com/mcroydon/bloodkey.git", path: "pkg/dispatch" }, caps: [.Clock] }
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }

@@ -1,0 +1,373 @@
+/// Zero-import `wasm32-unknown-unknown` Bloodmist-in-a-Browser Engine entrypoint.
+///
+/// Exported ABI (zero host imports):
+///   - `bm_open(now_ms: i64) -> u64`
+///   - `bm_handle(handle: u64, now_ms: i64, raw_http: [u8], mut out: [u8]) -> u32`
+///   - `bm_export_sqlite(handle: u64, mut out: [u8]) -> u32`
+///   - `bm_import_sqlite(handle: u64, img: [u8]) -> u32`
+///   - `bm_close(handle: u64) -> u32`
+///   - `bm_root(flag: u32) -> u32`
+namespace bloodmist_browser
+
+priv fn copy_out(src: [u8], mut out: [u8]) -> u32 {
+    let n = if src.len() < out.len() { src.len() } else { out.len() }
+    for i in 0u64..n {
+        out[i] = src[i]
+    }
+    n.to_u32()
+}
+
+priv fn status_reason(code: u16) -> str {
+    if code == 200u16 { "OK" }
+    else if code == 201u16 { "Created" }
+    else if code == 400u16 { "Bad Request" }
+    else if code == 403u16 { "Forbidden" }
+    else if code == 404u16 { "Not Found" }
+    else if code == 405u16 { "Method Not Allowed" }
+    else if code == 408u16 { "Request Timeout" }
+    else if code == 413u16 { "Content Too Large" }
+    else if code == 422u16 { "Unprocessable Entity" }
+    else { "Error" }
+}
+
+priv fn split_path_query(target: str) -> (str, str) {
+    let idx_res: Result<u64, NotFound> = try { .Ok(target.find("?")?) } catch { _ => .Err(NotFound {}) }
+    match idx_res {
+        .Ok(pos) => (target[0u64..pos].clone(), target[(pos + 1u64)..target.len()].clone())
+        .Err(_) => (target.clone(), "")
+    }
+}
+
+priv fn dispatch(mut eng: Engine, method: str, target: str, body: str, now_ms: i64) -> HttpReply needs { std.sys.Fs } {
+    let pq = split_path_query(target)
+    let path = pq.0
+    let query = pq.1
+
+    if path == "/health" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"version\":\"${VERSION}\",\"mode\":\"browser-wasm\",\"arch\":\"wasm32\",\"pool_workers\":1,\"wasm_imports\":0,\"network_calls\":0,\"engines\":[\"bloodbal/h1\",\"bloodkey/store\",\"bsqlite\",\"b4/rs-4+2\",\"pkg/lua\",\"bloodhound-ring\"],\"requests\":")
+        out.push_u64(eng.total_requests)
+        out.push_str("}\n")
+        return json_reply(200u16, "bloodmist", out.to_str() ?? "{\"ok\":true}\n", "health")
+    }
+
+    if path == "/do/counter/lobby" {
+        return handle_do_counter(mut eng, false, body, now_ms)
+    }
+    if path == "/do/counter/lobby/inc" {
+        return handle_do_counter(mut eng, true, body, now_ms)
+    }
+    if path == "/v1/apps/lua_playground/run" || path == "/api/playground" {
+        return handle_lua_playground(mut eng, body)
+    }
+    if path == "/api/counter" {
+        return handle_counter(mut eng, method, now_ms)
+    }
+    if path == "/api/lua" {
+        return handle_lua_echo(mut eng, query, body, now_ms)
+    }
+    if path == "/api/sha256" {
+        return handle_sha256(body)
+    }
+    if path == "/edge/ping" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"service\":\"edge_router\",\"runtime\":\"bloodmist-browser-wasm\",\"query\":")
+        push_json_str(mut out, query)
+        out.push_str(",\"ts_ms\":")
+        out.push_i64(now_ms)
+        out.push_str("}\n")
+        return json_reply(200u16, "edge_router", out.to_str() ?? "{\"ok\":true}\n", "edge ping")
+    }
+    if path == "/r2/_b4/health" {
+        return handle_r2_health(eng)
+    }
+    if path == "/r2/_b4/scrub" {
+        return handle_r2_scrub(mut eng)
+    }
+    if path == "/sql/health" {
+        let rows_res: Result<i64, bsqlite.Error> = try {
+            let db = bsqlite.Database.open_memory(eng.sqlite_img, bsqlite.Access.Exclusive)?
+            defer { db.close() }
+            let rows = db.query("SELECT COUNT(*) FROM edge_items;")?
+            let c: i64 = match rows.cell(0u64, 0u64) {
+                .Some(v) => match v {
+                    bsqlite.OwnedVal.Int(n) => n
+                    _ => 0i64
+                }
+                .None => 0i64
+            }
+            .Ok(c)
+        } catch {
+            e => .Err(e)
+        }
+        let rows_cnt = match rows_res {
+            .Ok(n) => n
+            .Err(_) => -1i64
+        }
+        let magic_ok = eng.sqlite_img.len() >= 16u64 && eng.sqlite_img[0u64] == 83u8 && eng.sqlite_img[1u64] == 81u8 && eng.sqlite_img[2u64] == 76u8
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"service\":\"bloodrow\",\"engine\":\"bsqlite (pure-Blood SQLite 3 on MemFs)\",\"database\":\"demo\",\"edge_items_rows\":")
+        out.push_i64(rows_cnt)
+        out.push_str(",\"queries_executed\":")
+        out.push_u64(eng.sql_queries)
+        out.push_str(",\"db_bytes\":")
+        out.push_u64(eng.sqlite_img.len())
+        out.push_str(",\"sqlite_magic\":")
+        if magic_ok { out.push_str("true") } else { out.push_str("false") }
+        out.push_str("}\n")
+        return json_reply(200u16, "bloodrow", out.to_str() ?? "{\"ok\":true}\n", "sql health")
+    }
+    if path.ends_with("/d1/database/demo/query") || path == "/sql/query" {
+        return handle_d1_sql(mut eng, false, body)
+    }
+    if path.ends_with("/d1/database/demo/raw") || path == "/sql/raw" {
+        return handle_d1_sql(mut eng, true, body)
+    }
+    if path == "/consensus/health" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"service\":\"bloodpact\",\"mode\":\"browser-single-node\",\"protocol\":\"VSR+PAR\",\"view\":1,\"op_number\":")
+        out.push_u64(eng.vsr_op)
+        out.push_str(",\"commit_number\":")
+        out.push_u64(eng.vsr_op)
+        out.push_str(",\"note\":\"In-browser sandbox commits locally; multi-node 3x VSR+PAR quorum runs in native cluster mode.\"}\n")
+        return json_reply(200u16, "bloodpact", out.to_str() ?? "{\"ok\":true}\n", "vsr op=${eng.vsr_op}")
+    }
+    if path == "/v1/do/stats" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"service\":\"durable_objects\",\"mode\":\"browser-wasm\",\"active_objects\":1,\"lobby_count\":")
+        out.push_i64(eng.do_count)
+        out.push_str(",\"persistence\":\"bsqlite + IndexedDB\"}\n")
+        return json_reply(200u16, "durable_objects", out.to_str() ?? "{}\n", "do stats")
+    }
+    if path == "/v1/pool/stats" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"service\":\"petard-browser\",\"runtime\":\"wasm32 + pkg/lua\",\"pool_workers\":1,\"lua_runs\":")
+        out.push_u64(eng.lua_runs)
+        out.push_str(",\"lua_traps\":")
+        out.push_u64(eng.lua_traps)
+        out.push_str(",\"isolation\":\"Browser WASM linear memory + 250K step-gas cap (native mode uses HVF/KVM hardware microVMs)\"}\n")
+        return json_reply(200u16, "petard", out.to_str() ?? "{}\n", "pool stats")
+    }
+    if path == "/v1/kv/stats" {
+        let mem_bytes = eng.kv.total_memory_bytes(now_ms)
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"service\":\"bloodkey\",\"engine\":\"bloodkey/pkg/store (pure Blood)\",\"dbs\":4,\"memory_bytes\":")
+        out.push_u64(mem_bytes)
+        out.push_str(",\"vsr_ops\":")
+        out.push_u64(eng.vsr_op)
+        out.push_str("}\n")
+        return json_reply(200u16, "bloodkey", out.to_str() ?? "{}\n", "kv stats")
+    }
+    if path == "/v1/triggers/stats" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"service\":\"triggers\",\"mode\":\"browser-wasm\",\"cron_schedules\":0,\"rate_limit\":\"unlimited (local tab)\",\"requests_handled\":")
+        out.push_u64(eng.total_requests)
+        out.push_str("}\n")
+        return json_reply(200u16, "triggers", out.to_str() ?? "{}\n", "triggers")
+    }
+    if path == "/v1/logs" {
+        return handle_logs(eng)
+    }
+    if path == "/v1/tls/stats" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"service\":\"transport\",\"mode\":\"browser-wasm\",\"transport\":\"in-tab Web Worker message channel (zero network hops)\",\"http_parser\":\"bloodbal/pkg/h1 (RFC 9112, caps:[])\",\"native_note\":\"Native OVH demo terminates AWS-LC TLS 1.3 + HTTP/2 + Ed25519 Peer mTLS.\"}\n")
+        return json_reply(200u16, "bloodbal", out.to_str() ?? "{}\n", "transport stats")
+    }
+    if path == "/v1/metrics" || path == "/v1/observability/summary" {
+        let mem_bytes = eng.kv.total_memory_bytes(now_ms)
+        let uptime_s = if now_ms > eng.boot_ms { (now_ms - eng.boot_ms) / 1000i64 } else { 0i64 }
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"ok\":true,\"version\":\"${VERSION}\",\"mode\":\"browser-wasm\",\"uptime_s\":")
+        out.push_i64(uptime_s)
+        out.push_str(",\"total_requests\":")
+        out.push_u64(eng.total_requests)
+        out.push_str(",\"lua_runs\":")
+        out.push_u64(eng.lua_runs)
+        out.push_str(",\"lua_traps\":")
+        out.push_u64(eng.lua_traps)
+        out.push_str(",\"sql_queries\":")
+        out.push_u64(eng.sql_queries)
+        out.push_str(",\"sqlite_bytes\":")
+        out.push_u64(eng.sqlite_img.len())
+        out.push_str(",\"kv_memory_bytes\":")
+        out.push_u64(mem_bytes)
+        out.push_str(",\"r2_objects\":")
+        out.push_u64(eng.r2_objects.len())
+        out.push_str(",\"r2_scrubs\":")
+        out.push_u64(eng.r2_scrubs)
+        out.push_str(",\"r2_heals\":")
+        out.push_u64(eng.r2_heals)
+        out.push_str(",\"do_lobby_count\":")
+        out.push_i64(eng.do_count)
+        out.push_str(",\"vsr_op\":")
+        out.push_u64(eng.vsr_op)
+        out.push_str("}\n")
+        return json_reply(200u16, "bloodhound", out.to_str() ?? "{}\n", "metrics")
+    }
+    if path == "/v1/apps" {
+        return json_reply(200u16, "bloodmist", "{\"mode\":\"browser-wasm\",\"apps\":[\"api_counter\",\"lua_echo\",\"lua_playground\",\"sha256\",\"edge_router\",\"b4_r2\",\"bloodrow_d1\",\"durable_objects\"]}\n", "apps")
+    }
+
+    let nf = std.bytes.Bytes.new()
+    nf.push_str("{\"ok\":false,\"error\":\"not_found\",\"path\":")
+    push_json_str(mut nf, path)
+    nf.push_str("}\n")
+    json_reply(404u16, "bloodmist", nf.to_str() ?? "{\"ok\":false}\n", "404")
+}
+
+priv fn open_impl(now_ms: i64) -> u64 {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs(), std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        let kv = store.Store.new(4u32)
+        kv.fast_set_plain(0u64, std.bytes.of_str("demo:mode"), std.bytes.of_str("browser-wasm"), now_ms)
+        let eng = Engine {
+            boot_ms: now_ms,
+            kv,
+            sqlite_img: seed_sqlite(),
+            r2_objects: seed_r2(now_ms),
+            logs: [],
+            total_requests: 0u64,
+            lua_runs: 0u64,
+            lua_traps: 0u64,
+            sql_queries: 0u64,
+            r2_scrubs: 0u64,
+            r2_heals: 0u64,
+            vsr_op: 0u64,
+            do_count: 0i64,
+        }
+        std.hot.box_new(eng)
+    }
+}
+
+priv fn handle_impl(handle: u64, now_ms: i64, raw_http: [u8], mut out: [u8]) -> u32 {
+    let .Some(eng) = std.hot.try_box_take<Engine>(handle) else { return 0u32 }
+    let wire_resp = provide { std.sys.Clock.Fixed, std.sys.MemFs(), std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        eng.total_requests = eng.total_requests + 1u64
+        let headers: Vec<h1.Header> = []
+        let parsed = h1.parse_request_head_into(raw_http, h1.Limits {}, mut headers)
+        let reply = match parsed {
+            h1.RequestMetaParse.Complete { meta } => {
+                let method = std.text.from_utf8_lossy(raw_http[meta.method_span.start..meta.method_span.end])
+                let target = std.text.from_utf8_lossy(raw_http[meta.target.start..meta.target.end])
+                let body = if meta.head_len < raw_http.len() {
+                    std.text.from_utf8_lossy(raw_http[meta.head_len..raw_http.len()])
+                } else {
+                    ""
+                }
+                let r = dispatch(mut eng, method, target, body, now_ms)
+                let is_bg_poll = target == "/v1/logs" || target == "/v1/observability/summary" || (method == "GET" && target == "/do/counter/lobby")
+                if !is_bg_poll {
+                    record_log(mut eng, now_ms, method, target, r)
+                }
+                r
+            }
+            _ => json_reply(400u16, "bloodbal", "{\"ok\":false,\"error\":\"invalid_http_request\"}\n", "bad h1")
+        }
+
+        let buf = std.bytes.Bytes.new()
+        buf.push_str("HTTP/1.1 ")
+        buf.push_u64(reply.status.to_u64())
+        buf.push_str(" ")
+        buf.push_str(status_reason(reply.status))
+        buf.push_str("\r\nContent-Type: ")
+        buf.push_str(reply.content_type)
+        buf.push_str("\r\nX-Bloodmist-Mode: browser-wasm\r\nX-Bloodmist-Service: ")
+        buf.push_str(reply.service)
+        buf.push_str("\r\nContent-Length: ")
+        buf.push_u64(reply.body.len())
+        buf.push_str("\r\n\r\n")
+        buf.push_str(reply.body)
+        buf
+    }
+    let _ = std.hot.try_box_put<Engine>(handle, move eng)
+    copy_out(wire_resp.view_of(), mut out)
+}
+
+priv fn export_sqlite_impl(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(eng) = std.hot.try_box_take<Engine>(handle) else { return 0u32 }
+    let n = copy_out(eng.sqlite_img.view_of(), mut out)
+    let _ = std.hot.try_box_put<Engine>(handle, move eng)
+    n
+}
+
+priv fn sqlite_len_impl(handle: u64) -> u32 {
+    let .Some(eng) = std.hot.try_box_take<Engine>(handle) else { return 0u32 }
+    let n = eng.sqlite_img.len().to_u32()
+    let _ = std.hot.try_box_put<Engine>(handle, move eng)
+    n
+}
+
+priv fn import_sqlite_impl(handle: u64, img: [u8]) -> u32 {
+    let .Some(eng) = std.hot.try_box_take<Engine>(handle) else { return 0u32 }
+    let ok = provide { std.sys.Clock.Fixed, std.sys.MemFs(), std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        if img.len() < 100u64 {
+            false
+        } else {
+            let imp_res: Result<(Vec<u8>, Option<i64>), bsqlite.Error> = try {
+                let db = bsqlite.Database.open_memory(img, bsqlite.Access.Exclusive)?
+                defer { db.close() }
+                let rows = db.query("SELECT count FROM do_counters WHERE name = 'counter/lobby';")?
+                let do_val: Option<i64> = if rows.len() > 0u64 {
+                    match rows.cell(0u64, 0u64) {
+                        .Some(v) => match v {
+                            bsqlite.OwnedVal.Int(n) => .Some(n)
+                            _ => .None
+                        }
+                        .None => .None
+                    }
+                } else {
+                    .None
+                }
+                .Ok((db.export_bytes()?, do_val))
+            } catch {
+                e => .Err(e)
+            }
+            match imp_res {
+                .Ok(pair) => {
+                    eng.sqlite_img = pair.0
+                    if pair.1 is .Some(n) { eng.do_count = n }
+                    true
+                }
+                .Err(_) => false
+            }
+        }
+    }
+    let _ = std.hot.try_box_put<Engine>(handle, move eng)
+    if ok { 1u32 } else { 0u32 }
+}
+
+priv fn close_impl(handle: u64) -> u32 {
+    if std.hot.try_box_drop<Engine>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("bm_open")
+pub fn bm_open(now_ms: i64) -> u64 { open_impl(now_ms) }
+
+@export("bm_handle")
+pub fn bm_handle(handle: u64, now_ms: i64, raw_http: [u8], mut out: [u8]) -> u32 { handle_impl(handle, now_ms, raw_http, mut out) }
+
+@export("bm_sqlite_len")
+pub fn bm_sqlite_len(handle: u64) -> u32 { sqlite_len_impl(handle) }
+
+@export("bm_export_sqlite")
+pub fn bm_export_sqlite(handle: u64, mut out: [u8]) -> u32 { export_sqlite_impl(handle, mut out) }
+
+@export("bm_import_sqlite")
+pub fn bm_import_sqlite(handle: u64, img: [u8]) -> u32 { import_sqlite_impl(handle, img) }
+
+@export("bm_close")
+pub fn bm_close(handle: u64) -> u32 { close_impl(handle) }
+
+@export("bm_root")
+pub fn bm_root(flag: u32) -> u32 {
+    if flag == 0x424d_5753u32 {
+        let h = open_impl(0i64)
+        let empty: [u8; 1] = [0u8]
+        let scratch: [u8; 64] = [0u8; 64]
+        let _ = handle_impl(h, 0i64, empty, mut scratch)
+        let _ = sqlite_len_impl(h)
+        let _ = export_sqlite_impl(h, mut scratch)
+        let _ = import_sqlite_impl(h, empty)
+        let _ = close_impl(h)
+    }
+    0x424d_5753u32
+}

@@ -1,0 +1,58 @@
+/// Pure-Blood zero-import `wasm32-unknown-unknown` Bloodmist-in-a-Browser Engine.
+///
+/// Embeds real `bloodbal/pkg/h1`, `bloodkey/pkg/store`, `bsqlite` (SQLite 3 over `MemFs`),
+/// `b4/pkg/rs` (4+2 Cauchy Reed-Solomon + BLAKE3-128), and `pkg/lua` (sandboxed Lua 5.1)
+/// in a single ~1.1 MB Brotli zero-import WASM module.
+Package {
+    name: "bloodmist_browser"
+    version: "0.5.23"
+    src: "."
+    entry: "bloodmist_browser.bm_root"
+    ffi: Ffi {
+        symbols: ["bm_*"]
+        common: Link {
+            ld_flags: ["--export-memory"]
+        }
+    }
+    deps: [
+        Dep {
+            name: "bsqlite"
+            source: .Blood
+            caps: [.Clock, .Fs, .Random, .Stdio]
+        }
+        Dep {
+            name: "lua"
+            source: .Blood
+            caps: []
+        }
+        Dep {
+            name: "h1"
+            source: .Git {
+                url: "https://github.com/mcroydon/bloodbal.git"
+                rev: "51a44dec5b6646fe0d08b82aa258adfc1e2a8f3a"
+                path: "pkg/h1"
+            }
+            caps: []
+        }
+        Dep {
+            name: "store"
+            source: .Git {
+                url: "https://github.com/mcroydon/bloodkey.git"
+                rev: "6638238a534be8b5ccdb256d981e9503782e8bcf"
+                path: "pkg/store"
+            }
+            caps: [.Clock]
+        }
+        Dep {
+            name: "rs"
+            source: .Git {
+                url: "https://github.com/mcroydon/b4.git"
+                rev: "aabb63d8ae8f694c3e4106a52a8adafacab82936"
+                path: "pkg/rs"
+            }
+            caps: []
+        }
+    ]
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    test_caps: [.Clock, .Fs, .Random, .Stdio]
+}

@@ -227,7 +227,13 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
             let arch = json_field_str(body, "\"arch\":")
             let mode = json_field_str(body, "\"mode\":")
             let workers = json_field_digits(body, "\"pool_workers\":")
-            let m_lbl = if mode == "direct" { "direct single-binary" } else { "distributed Peer mTLS 1.3" }
+            let m_lbl = if mode == "direct" {
+                "direct single-binary"
+            } else if mode == "browser-wasm" {
+                "in-browser wasm32 (0 network)"
+            } else {
+                "distributed Peer mTLS 1.3"
+            }
             let w_lbl = if workers.is_empty() { "1" } else { workers }
             let a_lbl = if arch.is_empty() { "hw" } else { arch }
             s.cluster_badge = "${m_lbl} · ${a_lbl} · ${w_lbl} VM workers"

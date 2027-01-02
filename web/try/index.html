@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Try Bloodmist in Your Browser — Pure-Blood WASM Sandbox</title>
+<meta name="description" content="Run Bloodmist directly in your browser tab via zero-import wasm32: real bloodbal HTTP/1.1, bloodkey Valkey KV, bsqlite SQLite 3, b4 4+2 Reed-Solomon, and sandboxed Lua 5.1 with zero server calls.">
+<meta name="theme-color" content="#0b090b">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="stylesheet" href="./styles.css">
+<style>
+.sandbox-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 16px; margin: 18px 0 8px;
+  background: var(--surface); border: 1px solid var(--accent); border-radius: 10px;
+}
+.sandbox-bar__left { display: flex; flex-direction: column; gap: 3px; }
+.sandbox-bar__title { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 0.92rem; }
+.sandbox-dot { width: 8px; height: 8px; border-radius: 999px; background: #22c55e; display: inline-block; box-shadow: 0 0 8px rgba(34, 197, 94, 0.7); }
+.sandbox-bar__meta { font-family: var(--mono); font-size: 0.78rem; color: var(--muted); }
+.sandbox-bar__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sql-presets { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.obs-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; font-family: var(--mono); margin-top: 10px; }
+.obs-table th, .obs-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+.obs-table th { color: var(--muted); font-weight: 600; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.status-ok { color: #22c55e; font-weight: 600; }
+.status-err { color: var(--accent); font-weight: 600; }
+.muted-cell { color: var(--muted); text-align: center; padding: 14px; }
+.note-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
+.note-card { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; font-size: 0.86rem; color: var(--muted); }
+.note-card strong { color: var(--text); display: block; margin-bottom: 4px; }
+</style>
+<script>try{var t=localStorage.getItem('bw-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script>window.__bw_q=[];document.addEventListener('click',function(e){if(window.__bw_ready)return;var el=e.target&&e.target.closest&&e.target.closest('[data-bw-island]');if(el){if(e.target.closest('a[href]'))return;e.preventDefault();window.__bw_q.push([el,e.target])}},true)</script>
+<script src="./bridge.js"></script>
+</head>
+<body>
+<main class="page">
+  <header class="header">
+    <a href="https://bloodmist.bloodstack.org" class="wordmark">
+      <svg viewBox="0 0 32 32" class="wordmark__icon" aria-hidden="true">
+        <rect x="3" y="3" width="26" height="26" rx="6" fill="none" stroke="currentColor" stroke-width="2.5"></rect>
+        <rect x="11" y="11" width="10" height="10" rx="2" fill="#e11d48"></rect>
+      </svg>
+      <span>bloodmist <span class="badge">browser wasm</span></span>
+    </a>
+    <nav class="nav">
+      <a href="https://bloodmist.bloodstack.org">Overview</a>
+      <a href="https://bloodstack.org">Bloodstack</a>
+      <a href="https://demo.bloodstack.org" target="_blank" rel="noopener">Live OVH Cluster Demo &rarr;</a>
+      <button type="button" class="nav__btn" id="bm-theme-toggle">Theme</button>
+    </nav>
+  </header>
+
+  <section class="sandbox-bar" aria-label="In-Browser WASM Sandbox Status">
+    <div class="sandbox-bar__left">
+      <div class="sandbox-bar__title">
+        <span class="sandbox-dot" aria-hidden="true"></span>
+        <span>Zero-Import Pure-Blood WASM Engine Running Locally</span>
+      </div>
+      <div class="sandbox-bar__meta" id="bm-wasm-status">Booting zero-import bloodmist_browser.wasm...</div>
+      <div class="sandbox-bar__meta" id="bm-wasm-stats">Engines: bloodbal/h1 · bloodkey · bsqlite · b4 4+2 RS · pkg/lua</div>
+    </div>
+    <div class="sandbox-bar__actions">
+      <button type="button" class="btn btn--sm" id="bm-download-sqlite">Download .sqlite</button>
+      <button type="button" class="btn btn--sm" id="bm-reset-sandbox">Reset Sandbox</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Interactive Edge Console (100% Local in Your Tab)</h2>
+    <p class="muted">
+      Every button below sends a real HTTP/1.1 request over an in-tab Web Worker into
+      <code>bloodmist_browser.wasm</code> (~1.1 MB Brotli, 0 WASM imports, 0 network calls).
+      Your SQLite database persists across page reloads in IndexedDB &mdash; click <strong>Download .sqlite</strong> anytime to inspect it locally with <code>sqlite3</code>.
+    </p>
+    <div data-bw-island="edge-console" data-bw-src="./console_island.wasm" data-bw-on="load"><div data-b="1" class="live-bar"><span data-b="2" class="badge"><!--b:3-->connecting...</span><span data-b="4" class="live-bar__counter"><!--b:5-->Shared Durable Object (counter/lobby): —</span><button data-b="6" type="button" class="btn btn--primary btn--sm"><!--b:7-->+1 Shared DO</button><button data-b="8" type="button" class="btn btn--sm"><!--b:9-->Live Sync: ON (3s)</button></div><div data-b="10" class="playground__head"><strong data-b="11"><!--b:12-->Hardware-MicroVM Lua Playground</strong><button data-b="13" type="button" class="btn btn--sm"><!--b:14-->Hello + JSON</button><button data-b="15" type="button" class="btn btn--sm"><!--b:16-->Fib(18)</button><button data-b="17" type="button" class="btn btn--sm"><!--b:18-->Hostile Loop</button><button data-b="19" type="button" class="btn btn--sm"><!--b:20-->Hostile Escape</button></div><textarea data-b="21" class="pg-editor" rows="5" spellcheck="false" aria-label="Lua microVM playground source code" value="local info = {
+  msg = &quot;hello from a real hardware microVM!&quot;,
+  math_ok = 6 * 7,
+  tags = {&quot;blood&quot;, &quot;petard&quot;, &quot;kvm&quot;}
+}
+print(json.encode(info))"></textarea><div data-b="22" class="playground__foot"><button data-b="23" type="button" class="btn btn--primary"><!--b:24-->Run in Hardware MicroVM</button><span data-b="25" class="muted-inline"><!--b:26-->Zero-capability hardware microVM (50 ms watchdog · 16 KB output cap · 500K step gas)</span></div><pre data-b="27" class="console__output playground__out"><code data-b="28"><!--b:29-->Click &quot;Run in Hardware MicroVM&quot; to execute Lua directly inside Petard HVF/KVM.</code></pre><div data-b="30" class="console__actions"><button data-b="31" type="button" class="btn btn--primary"><!--b:32-->POST /api/counter (Wasm + KV)</button><button data-b="33" type="button" class="btn"><!--b:34-->POST /api/lua (Lua VM)</button><button data-b="35" type="button" class="btn"><!--b:36-->POST /api/lua (KV+R2+SQL)</button><button data-b="37" type="button" class="btn"><!--b:38-->POST /api/sha256 (Native VM)</button><button data-b="39" type="button" class="btn"><!--b:40-->GET /edge/ping (blood-web)</button><button data-b="41" type="button" class="btn"><!--b:42-->GET /r2/_b4/health (b4 R2)</button><button data-b="43" type="button" class="btn"><!--b:44-->POST /r2/_b4/scrub (Scrub)</button><button data-b="45" type="button" class="btn"><!--b:46-->GET /sql/health (SQLite)</button><button data-b="47" type="button" class="btn"><!--b:48-->POST D1 /query (Compat)</button><button data-b="49" type="button" class="btn"><!--b:50-->POST D1 /raw (Compat)</button><button data-b="51" type="button" class="btn"><!--b:52-->GET /consensus/health (VSR)</button><button data-b="53" type="button" class="btn"><!--b:54-->GET /v1/do/stats (WS/SSE/DO)</button><button data-b="55" type="button" class="btn"><!--b:56-->GET /v1/pool/stats (Pool/Dirty)</button><button data-b="57" type="button" class="btn"><!--b:58-->GET /v1/kv/stats (KV/BKDB)</button><button data-b="59" type="button" class="btn"><!--b:60-->GET /v1/triggers/stats</button><button data-b="61" type="button" class="btn"><!--b:62-->GET /v1/logs (Live Ring)</button><button data-b="63" type="button" class="btn"><!--b:64-->GET /v1/tls/stats (TLS/H2)</button><button data-b="65" type="button" class="btn"><!--b:66-->GET /v1/metrics</button></div><div data-b="67" class="console__status"><span data-b="68" class="badge"><!--b:69-->ready</span><span data-b="70"><!--b:71-->Click any microservice, storage, consensus, or telemetry control below.</span></div><pre data-b="72" class="console__output"><code data-b="73"><!--b:74-->{&quot;stack&quot;:&quot;bloodmist v0.5.23 (Blood 0.0.30 + AWS-LC TLS 1.3/Crypto + HTTP/2): bloodbal v0.4.7 + petard v0.3.14 + bloodkey v0.9.6 + b4 v0.3.8 + bloodrow v0.3.9 + bloodpact v0.3.7 + bloodhound v0.1.8 + Ed25519 Peer mTLS + Durable Objects/WS/SSE&quot;}</code></pre></div>
+  </section>
+
+  <section class="panel">
+    <h2>Interactive SQLite 3 / D1 Console (<code>bsqlite</code> on <code>MemFs</code>)</h2>
+    <p class="muted">Run arbitrary read or write SQL directly against Blood's pure-Blood SQLite 3 engine in your browser tab. Changes persist in IndexedDB.</p>
+    <div class="sql-presets">
+      <button type="button" class="btn btn--sm" data-sql-preset="SELECT id, name, component, region FROM edge_items ORDER BY id;">SELECT edge_items</button>
+      <button type="button" class="btn btn--sm" data-sql-preset="INSERT INTO edge_items (name, component, region) VALUES ('my-worker', 'custom-browser-row', 'YOUR-TAB');">INSERT row</button>
+      <button type="button" class="btn btn--sm" data-sql-preset="SELECT name, count FROM do_counters;">SELECT Durable Objects</button>
+      <button type="button" class="btn btn--sm" data-sql-preset="SELECT name, type FROM sqlite_master WHERE type = 'table';">Inspect schema</button>
+    </div>
+    <textarea id="bm-sql-input" class="pg-editor" rows="3" spellcheck="false" aria-label="SQLite query editor">SELECT id, name, component, region FROM edge_items ORDER BY id;</textarea>
+    <div class="playground__foot">
+      <button type="button" class="btn btn--primary" id="bm-sql-run">Run SQL in Browser SQLite</button>
+      <span class="muted-inline">POST /client/v4/accounts/local/d1/database/demo/query</span>
+    </div>
+    <pre class="console__output"><code id="bm-sql-output">Click "Run SQL in Browser SQLite" to query or mutate the live in-browser database.</code></pre>
+  </section>
+
+  <section class="panel">
+    <h2>Live In-Browser Observability Ring</h2>
+    <p class="muted" id="bm-obs-summary">Waiting for requests...</p>
+    <table class="obs-table">
+      <thead>
+        <tr><th>#</th><th>Request</th><th>Service</th><th>Status</th><th>Detail</th></tr>
+      </thead>
+      <tbody id="bm-obs-rows">
+        <tr><td colspan="5" class="muted-cell">Booting...</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>Browser Sandbox vs. Native OVH Cluster</h2>
+    <div class="note-grid">
+      <div class="note-card">
+        <strong>What runs 100% real here</strong>
+        <code>bloodbal/pkg/h1</code> HTTP/1.1 framing, <code>bloodkey/pkg/store</code> Valkey KV, <code>bsqlite</code> SQLite 3 (with real <code>.sqlite</code> export), <code>b4/pkg/rs</code> 4+2 Cauchy Reed-Solomon + BLAKE3-128 bit-rot healing, <code>pkg/lua</code> sandboxed VM with 250K step-gas trapping, and <code>blood-web</code> zero-import <code>console_island.wasm</code>.
+      </div>
+      <div class="note-card">
+        <strong>What requires a native host</strong>
+        Hardware HVF/KVM microVMs (<code>petard</code>), statically-linked AWS-LC TLS 1.3 + HTTP/2, and the 15-process Ed25519 Peer mTLS HA cluster with live <code>bloodhound</code> OTLP APM run on the <a href="https://demo.bloodstack.org" target="_blank" rel="noopener">live OVH demo</a> or locally via <code>./target/bloodmist</code>.
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>Bloodmist v0.5.23 Browser Sandbox — 100% Pure Blood 0.0.30 · Zero WASM Imports · MIT License</span>
+    <div class="footer__links">
+      <a href="https://bloodmist.bloodstack.org">bloodmist.bloodstack.org</a>
+      <a href="https://bloodstack.org">bloodstack.org</a>
+      <a href="https://demo.bloodstack.org" target="_blank" rel="noopener">demo.bloodstack.org</a>
+      <a href="https://github.com/mcroydon/bloodmist" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </footer>
+</main>
+<script type="module" src="./blood-dom.min.js"></script>
+</body>
+</html>

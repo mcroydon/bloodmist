@@ -29,8 +29,9 @@ echo "==> Locking & checking Bloodmist workspace..."
 "$BLOOD_BIN" check --all-errors
 "$BLOOD_BIN" lint
 
-echo "==> Compiling blood-web interactive wasm32 island..."
+echo "==> Compiling blood-web interactive wasm32 island & browser sandbox engine..."
 BLOOD_CPU=-mno-simd128 "$BLOOD_BIN" build console_island.root -o target/console_island.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+BLOOD_CPU=-mno-simd128 "$BLOOD_BIN" build bloodmist_browser.bm_root -o target/bloodmist_browser.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
 
 echo "==> Building blood-web static assets & generating edge_router asset manifest -> target/dist/..."
 "$BLOOD_BIN" build bloodmist_site.main -o target/site-builder
